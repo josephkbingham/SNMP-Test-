@@ -42,16 +42,33 @@ Open the address it prints, `http://localhost:8080` on the Pi or `http://<Pi IP>
 * **Every command that can switch the output asks you to confirm first.** The confirm box shows the exact
   OID and value, and a tick box for "dummy load only". Each command is sent once and never repeated
   automatically.
+* **Unit settings (left):** choose **Bypass fitted** (e.g. the 3 kVA hotswap with bypass) or **Not fitted**
+  (ISR301UB46C, 5C/6C), and the voltage units. The page asks until the bypass setting is chosen.
+  * With a bypass, turning the inverter off moves the load to bypass: it stays powered from the input. The
+    firmware does this on purpose. The off steps are then judged on the inverter turning off, the report
+    says the load went to bypass, and you are asked whether the load stayed powered.
+  * With no bypass, any bypass state the module reports counts as output OFF.
+  * **Voltage units:** Auto takes a reading over 400 as 0.1 V (the bench unit serves 1200 for 120 V), logs
+    it as a deviation from RFC 1628 and shows volts. You can also set 1 V or 0.1 V yourself.
 * **Polling:** the module is polled every second for the whole session, and pinged every 2 s. With no
   battery, the module loses power with the UPS. A missed poll is recorded. Three misses in a row mark the
   module as **lost**. When it answers again it is marked **back**, and a restarted sysUpTime marks a module
-  **reboot**. Output OFF and ON are worked out from the output voltage.
+  **reboot**.
+* **Output state** (ON = inverter, BYPASS, OFF) comes from every state object, not only the voltage:
+  upsOutputSource, the vendor upsBaseOutputStatus, and the alarm table (OnBypass, UpsOutputOff, ...) read every
+  3 s. An output voltage below the "off below" limit also means off. A high voltage alone proves nothing: on
+  bypass the UPS reports the input voltage as the output voltage. Hover over the Output pill to see the signals.
 * **After each command or action** you answer what you saw (output off? came back? whole UPS dark?). The
   report shows your answers next to what SNMP saw.
 * **Retries:** a step can be run again. Every attempt is kept, and the last one gives the result. You can
   also mark a step N/A (e.g. battery tests with no battery fitted) or set its result yourself with a reason.
 * **Restore / safety** buttons are always there: cancel a pending shutdown, output on (RFC or vendor MIB),
   auto-restart on. If SNMP cannot turn the output on, switch AC off and on.
+* **All OIDs** (top bar) shows every catalogued object with its value and what it means. "Walk the whole
+  agent" lists everything the module serves, in the catalogue or not. A read can repeat every 15 s, with changes
+  highlighted. Each read is saved as `oids_*.csv`, and the report shows the last values.
+* **New session…** (top bar) closes this session (its report is built and kept) and starts an empty one. Tick
+  the box to keep the unit settings.
 * **Build report** opens the report: summary table, traps received, an **OID coverage table** (all 119 objects,
   each with its read result and, for the 23 read-write ones, the write test or control step that covers it),
   and for every step its commands, replies, timings, graph, timeline and your answers. **Download data** gives everything as a zip.

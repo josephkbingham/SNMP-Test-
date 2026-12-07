@@ -43,7 +43,7 @@ textarea,input[type=text],select{font:inherit;border:1px solid var(--line);borde
 .form{display:grid;grid-template-columns:150px 1fr;gap:8px 10px;align-items:center;margin:8px 0}
 .att{border-left:3px solid var(--line);padding:4px 0 4px 10px;margin:8px 0;font-size:13px}
 .ev{font-size:12.5px;max-height:300px;overflow:auto}.ev div{padding:3px 0;border-bottom:1px solid #f1f3f4}.ev .tt{color:var(--ink2);font-family:Consolas,monospace;margin-right:6px}
-.ev .k-trap{color:#8e24aa}.ev .k-module_lost,.ev .k-error,.ev .k-safety{color:var(--fail)}.ev .k-module_back,.ev .k-output_on{color:var(--pass)}.ev .k-output_off{color:var(--part)}.ev .k-snmp_set{color:var(--navy);font-weight:600}
+.ev .k-trap{color:#8e24aa}.ev .k-module_lost,.ev .k-error,.ev .k-safety{color:var(--fail)}.ev .k-module_back,.ev .k-output_on{color:var(--pass)}.ev .k-output_off{color:var(--part)}.ev .k-output_bypass{color:#e65100;font-weight:600}.ev .k-voltage_scale,.ev .k-settings{color:var(--check)}.ev .k-snmp_set{color:var(--navy);font-weight:600}
 svg.chart{width:100%;height:150px;display:block}.chart .grid{stroke:#eceff1}.chart .ax{font-size:10px;fill:#80868b}
 .restore button{width:100%;margin:3px 0;text-align:left}
 dialog{border:none;border-radius:12px;padding:0;max-width:560px;width:92vw;box-shadow:0 10px 40px rgba(0,0,0,.35)}
@@ -51,6 +51,13 @@ dialog::backdrop{background:rgba(32,33,36,.55)}.dlg-h{padding:14px 18px;backgrou
 .dlg-h.info{background:var(--navy)}.dlg-b{padding:14px 18px}.dlg-f{padding:10px 18px 16px;display:flex;justify-content:flex-end;gap:8px}
 .cmdlist{font-family:Consolas,monospace;font-size:13px;background:#f8f9fa;border-radius:6px;padding:8px 10px;margin:8px 0}
 .muted{color:var(--ink2)}.small{font-size:12.5px}
+.pill.byp{background:#e65100}
+#oidview{display:none;padding:12px}#oidview table{border-collapse:collapse;width:100%;font-size:12.5px;background:#fff}
+#oidview td,#oidview th{border-bottom:1px solid #eceff1;padding:3px 6px;text-align:left;vertical-align:top}
+#oidview .tw{overflow:auto;max-height:calc(100vh - 230px)}#oidview th{position:sticky;top:0;background:var(--navy);color:#fff;font-weight:600;cursor:pointer}
+#oidview tr.chg td{background:#fff8e1}#oidview tr.err td.v{color:var(--fail)}#oidview td.o{font-family:Consolas,monospace;white-space:nowrap}
+#oidview td.v{font-family:Consolas,monospace;word-break:break-all;max-width:360px}#oidview tr.grp td{background:#f1f3f4;font-weight:650;color:var(--ink2)}
+.unit .form{grid-template-columns:110px 1fr;gap:6px 8px}
 </style></head><body>
 <header>
   <h1>ISR301 SNMP bench test</h1>
@@ -61,17 +68,38 @@ dialog::backdrop{background:rgba(32,33,36,.55)}.dlg-h{padding:14px 18px;backgrou
   <span class="pill" id="p-up">Uptime …</span>
   <span class="pill" id="p-tr">Traps 0</span>
   <span class="sp"></span>
+  <button class="ghost small" id="b-oids" onclick="toggleOids()">All OIDs</button>
   <button class="ghost small" onclick="window.open('/report','_blank')">Build report</button>
   <button class="ghost small" onclick="location.href='/download'">Download data (.zip)</button>
+  <button class="ghost small" onclick="newSession()">New session…</button>
   <button class="danger small" onclick="restore('cancel')" title="SET upsShutdownAfterDelay = -1">Cancel shutdown</button>
 </header>
 <div id="banners"></div>
-<main>
+<div id="oidview"><div class="card">
+  <div class="row" style="margin-top:0"><b style="font-size:16px">All OIDs</b>
+    <button class="pri" onclick="readOids('catalog')">Read all catalogued OIDs</button>
+    <button onclick="readOids('walk')" title="GETNEXT from 1.3.6.1 through everything the agent serves">Walk the whole agent</button>
+    <label class="small"><input type="checkbox" id="oid-auto"> re-read every 15 s</label>
+    <input type="text" id="oid-f" placeholder="filter: name, OID, group or value" style="width:260px" oninput="renderOids()">
+    <label class="small"><input type="checkbox" id="oid-err" onchange="renderOids()"> errors only</label>
+    <span class="sp" style="flex:1"></span><button onclick="toggleOids()">Back to the test</button></div>
+  <div class="small muted" id="oid-st">Not read yet. Reading changes nothing on the UPS; each read is saved as a CSV in the session folder.</div>
+  <div class="tw"><table><thead><tr><th onclick="oidSort('i')">#</th><th onclick="oidSort('group')">Group</th><th onclick="oidSort('name')">Object</th>
+    <th onclick="oidSort('oid')">OID</th><th>Access</th><th>Type</th><th onclick="oidSort('value')">Value</th><th>Meaning</th><th>S-2</th><th>Catalogue / note</th></tr></thead>
+    <tbody id="oid-tb"></tbody></table></div></div></div>
+<main id="mainview">
   <div>
     <div class="card"><h2>Test plan</h2>
       <div class="small muted" id="progtxt"></div><div class="prog"><i id="progbar" style="width:0"></i></div>
       <div id="plan"></div>
     </div>
+    <div class="card unit" style="margin-top:12px"><h2>Unit settings</h2><div class="form">
+      <label>Bypass</label><select id="u-bypass" onchange="saveUnit()"><option value="unset">- choose -</option>
+        <option value="yes">Fitted (e.g. 3 kVA hotswap with bypass)</option><option value="no">Not fitted (ISR301UB46C, 5C/6C)</option></select>
+      <label>Voltage units</label><select id="u-vscale" onchange="saveUnit()"><option value="auto">Auto (over 400 = 0.1 V)</option>
+        <option value="1">1 V (RFC 1628)</option><option value="0.1">0.1 V (1200 = 120 V)</option></select>
+      <label>Off below</label><span><input type="text" id="u-off_v" style="width:70px" onchange="saveUnit()"> V <span class="small muted">(scaled volts)</span></span></div>
+      <div class="small muted" id="u-note"></div></div>
     <div class="card restore" style="margin-top:12px"><h2>Restore / safety</h2>
       <button onclick="restore('cancel')">Cancel pending shutdown <span class="muted small">8.2 = -1</span></button>
       <button onclick="restore('startup')">Output on (RFC) <span class="muted small">8.3 = 1</span></button>
@@ -90,11 +118,16 @@ dialog::backdrop{background:rgba(32,33,36,.55)}.dlg-h{padding:14px 18px;backgrou
   <div id="right">
     <div class="card"><h2>Live: output / input voltage, last 10 min</h2><div id="chart"></div>
       <div class="small muted"><span style="color:#1a73e8">━</span> output V &nbsp; <span style="color:#9aa0a6">┅</span> input V &nbsp;
-        <span style="background:#f6c9c5">&nbsp;&nbsp;&nbsp;</span> no SNMP answer</div></div>
+        <span style="background:#f6c9c5">&nbsp;&nbsp;&nbsp;</span> no SNMP answer &nbsp; <span style="background:#ffe0b2">&nbsp;&nbsp;&nbsp;</span> on bypass</div></div>
     <div class="card" style="margin-top:12px"><h2>Events and traps</h2><div class="ev" id="events"></div></div>
   </div>
 </main>
 
+<dialog id="dlg2"><div class="dlg-h info">Start a new session?</div><div class="dlg-b">
+  <p>The current session (<b id="ns-cur"></b>) is closed and its report is built. It stays in the sessions folder and can still be
+  downloaded from there. A new, empty session starts: every step goes back to NOT RUN.</p>
+  <label><input type="checkbox" id="ns-keep" checked> Keep the unit settings (operator, unit, serial, battery, bypass, voltage units)</label></div>
+  <div class="dlg-f"><button onclick="$('dlg2').close()">Back</button><button class="pri" onclick="doNewSession()">Start new session</button></div></dialog>
 <dialog id="dlg"><div class="dlg-h" id="dlg-h"></div><div class="dlg-b" id="dlg-b"></div>
   <div class="dlg-f"><button onclick="dlgClose()">Back</button><button class="danger" id="dlg-ok">Send now</button></div></dialog>
 
@@ -108,21 +141,35 @@ const chip=v=>`<span class="chip" style="background:${VC[v]||'#5f6368'}">${esc(V
 const hms=t=>new Date(t*1000).toTimeString().slice(0,8);
 async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});return r.json();}
 
-async function init(){const p=await api('/api/plan');PLAN=p.plan;PLAN.forEach(s=>BY[s.id]=s);sel=PLAN[0].id;await tick();setInterval(tick,1000);}
+async function init(){const p=await api('/api/plan');PLAN=p.plan;PLAN.forEach(s=>BY[s.id]=s);sel=PLAN[0].id;await tick();setInterval(tick,1000);if(location.hash==='#oids')toggleOids();}
 async function tick(){try{S=await api('/api/state');}catch(e){$('p-mod').textContent='App not answering';$('p-mod').className='pill bad';return;}
   if(S.cur&&sel!==S.cur.id&&!window._userPicked)sel=S.cur.id; renderTop();renderPlan();renderStep();renderChart();renderEvents();}
 
 function renderTop(){const L=S.live||{},m=S.module;
   const pm=$('p-mod');pm.innerHTML=`Module ${esc(S.host)} <b>${m==='up'?'SNMP OK':m==='lost'?'NO ANSWER':'…'}</b>${L.ms?' '+L.ms+' ms':''}`;pm.className='pill '+(m==='up'?'ok':m==='lost'?'bad':'');
   const pp=$('p-ping');pp.innerHTML='Ping <b>'+(L.ping===true?'yes':L.ping===false?'no':'n/a')+'</b>';pp.className='pill '+(L.ping===false?'bad':'');
-  const po=$('p-out');po.innerHTML='Output <b>'+(L.on===true?'ON':L.on===false?'OFF':'?')+'</b>'+(L.ok&&L.outV!=null?' '+L.outV+' V ('+esc(L.srcName)+')':'');po.className='pill '+(L.on===true?'ok':L.on===false?'warn':'');
-  $('p-in').innerHTML='Input <b>'+(L.ok&&L.inV!=null?L.inV+' V':'?')+'</b>';
+  const st=L.ok?L.state:null,po=$('p-out');
+  po.innerHTML='Output <b>'+(st==='on'?'ON (inverter)':st==='bypass'?'BYPASS':st==='off'?'OFF':'?')+'</b>'+(L.ok&&L.outV_V!=null?' '+L.outV_V+' V'+(L.outV!==L.outV_V?' <span style="opacity:.7">raw '+L.outV+'</span>':''):'')+(L.ok?' · '+esc(L.srcName):'');
+  po.className='pill '+(st==='on'?'ok':st==='bypass'?'byp':st==='off'?'warn':'');
+  po.title=L.ok?('Signals: '+(L.state_why||'-')+'\nupsOutputSource '+L.src+' ('+L.srcName+'), PPC upsBaseOutputStatus '+L.ppc+' ('+L.ppcName+'), load '+L.load+' %, '+L.outW+' W\nAlarms: '+(L.alarmNames||[]).join(', ')):'';
+  $('p-in').innerHTML='Input <b>'+(L.ok&&L.inV_V!=null?L.inV_V+' V':'?')+'</b>'+(L.ok&&L.inV!==L.inV_V&&L.inV!=null?' <span style="opacity:.7">raw '+L.inV+'</span>':'');
   $('p-up').innerHTML='Uptime <b>'+(L.ok&&L.up!=null?fmtUp(L.up):'?')+'</b>';
   $('p-tr').innerHTML='Traps <b>'+S.traps.length+(S.traps.length?'</b> last '+esc(S.traps[S.traps.length-1].id):'</b>');
   let b='';if(S.demo)b+='<div class="banner demo"><b>DEMO</b> - simulated ISR301 with no battery, '+(S.demo_kind==='28062'?'behaving like the faults seen on the 28062 bench unit':'working as RFC 1628 says')+'. Use the demo controls for AC / web-page actions. Data goes to bench_sessions_demo.</div>';
   if(S.trap_err)b+='<div class="banner err">'+esc(S.trap_err)+'</div>';
+  if(S.unit.bypass==='unset')b+='<div class="banner err">Set the unit type under <b>Unit settings</b> (left): bypass fitted or not. It decides how the output-off steps are judged.</div>';
   b+=`<div class="banner" style="background:#fff;border-bottom:1px solid var(--line)">This machine <b>${esc(S.pi)}</b> &nbsp;·&nbsp; trap receiver UDP ${S.trap_port} &nbsp;·&nbsp; community '${esc(S.community)}' &nbsp;·&nbsp; session ${esc(S.session)}</div>`;
-  if($('banners').innerHTML!==b)$('banners').innerHTML=b; $('demo').style.display=S.demo?'block':'none';}
+  if($('banners').innerHTML!==b)$('banners').innerHTML=b; $('demo').style.display=S.demo?'block':'none';renderUnit();}
+function renderUnit(){const u=S.unit,a=document.activeElement;['bypass','vscale','off_v'].forEach(k=>{const e=$('u-'+k);if(e&&e!==a&&String(e.value)!==String(u[k]))e.value=u[k];});
+  const va=Object.keys(S.vscale_auto||{});let n='';
+  if(u.vscale==='auto')n=va.length?('Auto: '+va.map(k=>k==='outV'?'output':'input').join(' and ')+' voltage read over 400, taken as 0.1 V units (deviation from RFC 1628).'):'Auto: readings so far are in volts.';
+  if(u.bypass==='yes')n+=' Bypass unit: inverter off = load on bypass, judged as the inverter turning off.';else if(u.bypass==='no')n+=' No bypass: bypass signs from the module count as output OFF.';
+  if((S.poll_skip||[]).length)n+=' Not served (not polled): '+S.poll_skip.join(', ')+'.';
+  if($('u-note').textContent!==n)$('u-note').textContent=n;}
+async function saveUnit(){const m={bypass:$('u-bypass').value,vscale:$('u-vscale').value,off_v:$('u-off_v').value};const r=await api('/api/action',{action:'meta',meta:m});if(r.error)alert(r.error);lastKey='';tick();}
+function newSession(){if(S.cur){alert('Step '+S.cur.id+' is still open - finish it first.');return;}$('ns-cur').textContent=S.session;$('dlg2').showModal();}
+async function doNewSession(){const r=await api('/api/action',{action:'new_session',keep:$('ns-keep').checked});$('dlg2').close();if(r.error){alert(r.error);return;}
+  sel=PLAN[0].id;window._userPicked=false;lastKey='';formKey='';OID=null;tick();}
 function fmtUp(t){t=Math.floor(t/100);const d=Math.floor(t/86400),h=Math.floor(t%86400/3600),m=Math.floor(t%3600/60),s=t%60;return (d?d+'d ':'')+(h?h+'h ':'')+m+'m '+s+'s';}
 
 function renderPlan(){let h='',sec='',done=0;
@@ -138,7 +185,9 @@ function renderStep(){const {s,p,running}=stepInfo();
   const key=[sel,p.status,(p.attempts||[]).length,running?running.phase:'',S.cur?S.cur.id:''].join('|');
   if(key!==lastKey){lastKey=key;$('step').innerHTML=stepHTML(s,p,running);}
   if(running)updateRunning(s,running);
-  const pc=$('precond');if(pc&&s.pre){const L=S.live||{},want=s.pre==='on',h=L.on===want?`<div class="note ok">Needs the output ${want?'ON':'OFF'} at the start - it is ${want?'ON':'OFF'} now.</div>`:`<div class="note warn">Needs the output <b>${want?'ON':'OFF'}</b> at the start - it is <b>${L.on===true?'ON':L.on===false?'OFF':'unknown'}</b> now.${want?' Use Restore / safety to turn it on.':' Run C-2 first (it leaves the output off).'}</div>`;if(pc.innerHTML!==h)pc.innerHTML=h;}}
+  const pc=$('precond');if(pc&&s.pre&&running){const pv=running.evidence&&running.evidence.pre_output,h=pv?`<div class="note info">Output at the start of this attempt: <b>${esc(pv)}</b>.</div>`:'';if(pc.innerHTML!==h)pc.innerHTML=h;}
+  else if(pc&&s.pre){const L=S.live||{},want=s.pre==='on',now=stTxt(L),wt=want?'ON (inverter)':(S.unit.bypass==='yes'?'OFF or on BYPASS (inverter off)':'OFF'),h=L.on===want?`<div class="note ok">Needs the output ${wt} at the start - it is ${now} now.</div>`:`<div class="note warn">Needs the output <b>${wt}</b> at the start - it is <b>${now}</b> now.${want?' Use Restore / safety to turn it on.':' Run C-2 first (it leaves the inverter off).'}</div>`;if(pc.innerHTML!==h)pc.innerHTML=h;}}
+function stTxt(L){return !L.ok?'unknown (no SNMP answer)':L.state==='on'?'ON (inverter)':L.state==='bypass'?'on BYPASS':L.state==='off'?'OFF':'unknown';}
 
 function stepHTML(s,p,run){let h=`<div class="step-h"><h2>${s.id} &nbsp;${esc(s.title)}</h2>${chip(p.status)}</div><div class="why">${esc(s.why||'')}</div>`;
   if(s.kind==='control'){h+=`<div class="kv"><div>Command${s.cmds.length>1?'s':''}</div><div>${s.cmds.map(c=>(c.at?'at +'+c.at+' s: ':'')+`<code>${esc(c.oid)} = ${esc(fmtv(c.value))}</code> <span class=muted>${esc(c.label)}</span>`).join('<br>')}</div>
@@ -194,9 +243,11 @@ function evHTML(s,ev,run){return `<div id="evbox">${evInner(s,ev,run)}</div>`;}
 function evInner(s,ev,run){let h='';const items=[];
   (run.cmds||[]).forEach(c=>items.push(`SET ${esc(c.label)} → <b>${esc(c.reply)}</b> (${c.ms} ms), read-back ${esc(c.readback)}`));
   if(ev.pre_output)items.push('Output before: <b>'+esc(ev.pre_output)+'</b>');
-  if(ev.off_dt!=null)items.push('Output OFF seen at <b>+'+ev.off_dt+' s</b>');
+  if(ev.off_dt!=null)items.push((S.unit.bypass==='yes'?'Inverter OFF':'Output OFF')+' seen at <b>+'+ev.off_dt+' s</b>');
   if(ev.on_dt!=null)items.push('Output ON seen at <b>+'+ev.on_dt+' s</b>');
   if(ev.back_dt!=null)items.push('Output back ON at <b>+'+ev.back_dt+' s</b>');
+  if(ev.bypass_dt!=null)items.push('<span style="color:#e65100">Load on BYPASS</span> from <b>+'+ev.bypass_dt+' s</b> (inverter off, load still powered)');
+  if(ev.states_seen)items.push('<span class=muted>States polled: '+esc(ev.states_seen)+(ev.outV_range?' · output '+esc(ev.outV_range):'')+'</span>');
   if(ev.module_lost)items.push('<span style="color:var(--fail)">Module stopped answering</span> ('+ev.lost_s+' s so far)');
   if(ev.module_back)items.push('<span style="color:var(--pass)">Module answering again</span>');
   if(ev.module_rebooted)items.push('Module rebooted (sysUpTime restarted)');
@@ -207,10 +258,11 @@ function evInner(s,ev,run){let h='';const items=[];
   if(evs.length)h+='<div class="live-ev">'+evs.slice().reverse().map(e=>`<div><span class=tt>${hms(e.t)}</span>${esc(e.text)}</div>`).join('')+'</div>';
   return h;}
 function qForm(s){let h='<div class="note info"><b>Your observations</b> - these go in the report next to what SNMP saw.</div>';
-  (s.questions||[]).forEach(q=>{h+=`<div class="q"><div class="qt">${esc(q.text)}</div>`+q.opts.map(o=>`<label><input type="radio" name="q-${q.key}" value="${o}"> ${o}</label>`).join('')+'</div>';});
+  qs(s).forEach(q=>{h+=`<div class="q"><div class="qt">${esc(q.text)}</div>`+q.opts.map(o=>`<label><input type="radio" name="q-${q.key}" value="${o}"> ${o}</label>`).join('')+'</div>';});
   h+=`<div class="q"><div class="qt">Notes (optional)</div><textarea id="q-notes" rows="2" placeholder="What you saw: display, LEDs, beeper, load lamp, timing…"></textarea></div>
   <div class="row"><button class="pri" onclick="saveAns('${s.id}')">Save result</button></div>`;return h;}
-async function saveAns(id){const s=BY[id],ans={};let miss=[];(s.questions||[]).forEach(q=>{const e=document.querySelector(`input[name="q-${q.key}"]:checked`);if(e)ans[q.key]=e.value;else miss.push(q.text);});
+function qs(s){const b=S.unit.bypass==='yes';return (s.questions||[]).filter(q=>!q.only||(q.only==='bypass'&&b)).map(q=>Object.assign({},q,{text:b&&q.text_bypass?q.text_bypass:q.text}));}
+async function saveAns(id){const s=BY[id],ans={};let miss=[];qs(s).forEach(q=>{const e=document.querySelector(`input[name="q-${q.key}"]:checked`);if(e)ans[q.key]=e.value;else miss.push(q.text);});
   if(miss.length&&!confirm('Not answered:\n'+miss.join('\n')+'\n\nSave anyway?'))return;
   const r=await api('/api/answer',{step:id,answers:ans,notes:$('q-notes').value});if(r.error)alert(r.error);formKey='';lastKey='';tick();}
 async function act(a){await api('/api/action',{action:a});tick();}
@@ -218,7 +270,8 @@ async function act(a){await api('/api/action',{action:a});tick();}
 let dlgFn=null;function dlgClose(){$('dlg').close();dlgFn=null;}
 $('dlg-ok').onclick=async()=>{const ok=$('dlg-chk');if(ok&&!ok.checked){ok.parentElement.style.color='var(--fail)';return;}const f=dlgFn;dlgClose();if(f)await f();};
 function confirmSend(id){const s=BY[id];const risky=s.safety&&s.safety!=='none';
-  const L=S.live||{};let pre='';if(s.pre){const want=s.pre==='on';pre=(L.on===want)?`<div class="note ok">Output is ${want?'ON':'OFF'} - as this test needs.</div>`:`<div class="note bad">This test needs the output <b>${want?'ON':'OFF'}</b>; it is now <b>${L.on===true?'ON':L.on===false?'OFF':'unknown'}</b>. The result will say so. Use Restore first if you can.</div>`;}
+  const L=S.live||{};let pre='';if(s.pre){const want=s.pre==='on';pre=(L.on===want)?`<div class="note ok">Output is ${stTxt(L)} - as this test needs.</div>`:`<div class="note bad">This test needs the output <b>${want?'ON (inverter)':'OFF / bypass'}</b>; it is now <b>${stTxt(L)}</b>. The result will say so. Use Restore first if you can.</div>`;}
+  if(s.effect&&['off','offon'].includes(s.effect)&&S.unit.bypass==='yes')pre+='<div class="note warn">Bypass unit: when the inverter stops the load is expected to <b>stay powered through the bypass</b>. Do not count on this command to de-energise the load.</div>';
   $('dlg-h').textContent=risky?'Send a command that switches the UPS output?':'Send this SNMP command?';$('dlg-h').className='dlg-h'+(risky?'':' info');
   $('dlg-b').innerHTML=`<div>To <b>${esc(S.host)}</b>, community '${esc(S.community)}', sent once (never repeated automatically):</div>
    <div class="cmdlist">${s.cmds.map(c=>(c.at?'+'+c.at+' s  ':'')+esc(c.oid)+' = '+esc(fmtv(c.value))+'<br><span class=muted>'+esc(c.label)+'</span>').join('<br>')}</div>
@@ -240,11 +293,28 @@ function renderChart(){const H=S.hist;if(!H.length){$('chart').innerHTML='<div c
   const W=360,Hh=150,L=30,B=16,t1=S.now,t0=t1-600;let ymax=260;H.forEach(h=>{if(h[1]>ymax)ymax=h[1];if(h[3]>ymax)ymax=h[3];});
   const x=t=>L+(t-t0)/(t1-t0)*(W-L-4),y=v=>6+(1-v/ymax)*(Hh-B-6);let s=`<svg class="chart" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none">`;
   [0,120,240].forEach(v=>s+=`<line class=grid x1=${L} x2=${W-4} y1=${y(v)} y2=${y(v)} /><text class=ax x=2 y=${y(v)+3}>${v}</text>`);
-  H.forEach((h,i)=>{if(!h[2]&&h[0]>=t0){const nx=i<H.length-1?H[i+1][0]:t1;s+=`<rect x=${x(h[0])} y=6 width=${Math.max(1.5,x(nx)-x(h[0]))} height=${Hh-B-6} fill="#f6c9c5"/>`;}});
+  H.forEach((h,i)=>{if((!h[2]||h[4]==='bypass')&&h[0]>=t0){const nx=i<H.length-1?H[i+1][0]:t1;s+=`<rect x=${x(h[0])} y=6 width=${Math.max(1.5,x(nx)-x(h[0]))} height=${Hh-B-6} fill="${h[2]?'#ffe0b2':'#f6c9c5'}"/>`;}});
   [[3,'#9aa0a6','3 2',1.2],[1,'#1a73e8','',2]].forEach(([k,c,d,w])=>{let seg=[];const out=()=>{if(seg.length>1)s+=`<polyline fill=none stroke="${c}" stroke-width=${w} stroke-dasharray="${d}" points="${seg.join(' ')}"/>`;seg=[];};
     H.forEach(h=>{if(h[0]<t0)return;if(h[k]!=null)seg.push(x(h[0]).toFixed(1)+','+y(h[k]).toFixed(1));else out();});out();});
   S.traps.forEach(t=>{if(t.t>=t0)s+=`<line x1=${x(t.t)} x2=${x(t.t)} y1=6 y2=${Hh-B} stroke="#8e24aa" stroke-width=1.2 /><text class=ax x=${x(t.t)+2} y=14 fill="#8e24aa">${esc(t.id)}</text>`;});
   s+=`<text class=ax x=${L} y=${Hh-3}>-10 min</text><text class=ax x=${W-4} y=${Hh-3} text-anchor=end>now</text></svg>`;$('chart').innerHTML=s;}
 function renderEvents(){const h=S.events.slice().reverse().map(e=>`<div class="k-${e.kind}"><span class=tt>${hms(e.t)}</span>${e.step?'<b>'+esc(e.step)+'</b> ':''}${esc(e.text)}</div>`).join('');if($('events').innerHTML!==h)$('events').innerHTML=h;}
+let OID=null,oidKey='',oidSortK='i',oidAuto=0;
+function toggleOids(){const on=$('oidview').style.display!=='block';$('oidview').style.display=on?'block':'none';$('mainview').style.display=on?'none':'grid';
+  $('b-oids').textContent=on?'Back to the test':'All OIDs';if(on)loadOids();}
+async function readOids(m){const r=await api('/api/action',{action:'read_oids',mode:m});if(r.error)alert(r.error);loadOids();}
+async function loadOids(){try{OID=await api('/api/oids');}catch(e){return;}renderOids();
+  if(OID.running)setTimeout(loadOids,700);}
+function oidSort(k){oidSortK=k;renderOids();}
+function renderOids(){if(!OID)return;const st=$('oid-st');
+  st.innerHTML=OID.running?`Reading… ${OID.done}${OID.total?' of '+OID.total:''} (${esc(OID.mode)})`:(OID.time?`Read ${hms(OID.time)} (${esc(OID.mode==='walk'?'walk of the whole agent':'catalogued objects + alarm rows')}): ${OID.rows.length} objects, ${OID.rows.filter(r=>!r.err).length} answered. Saved as ${esc(OID.file)}. Changed since the read before: highlighted.`:'Not read yet. Reading changes nothing on the UPS; each read is saved as a CSV in the session folder.')+(OID.error?' <b style="color:var(--fail)">'+esc(OID.error)+'</b>':'');
+  const f=$('oid-f').value.toLowerCase(),eo=$('oid-err').checked;
+  let rows=OID.rows.map((r,i)=>Object.assign({i:OID.cat_index[r.oid]||1000+i},r)).filter(r=>(!eo||r.err)&&(!f||[r.name,r.oid,r.group,r.value,r.scaled].join(' ').toLowerCase().includes(f)));
+  const k=oidSortK;rows.sort((a,b)=>k==='i'?a.i-b.i:String(a[k]??'').localeCompare(String(b[k]??''),undefined,{numeric:true}));
+  const h=rows.map(r=>{const s2=OID.s2['G-'+r.i];return `<tr class="${r.changed?'chg':''} ${r.err?'err':''}"><td>${r.i<1000?r.i:''}</td><td>${esc(r.group)}</td><td>${esc(r.name)}</td><td class=o>${esc(r.oid)}</td><td>${esc(r.access)}</td><td class=small>${esc(r.type)}</td>
+    <td class=v>${r.err?'&lt;'+esc(r.err)+'&gt;':esc(r.value)}</td><td>${esc(r.scaled||'')}${r.units?' <span class=muted>'+esc(r.units)+'</span>':''}</td><td>${s2?chip(s2):''}</td>
+    <td class="small muted">${r.in_catalog?'':'<b>not in catalogue</b> '}${esc([r.values,r.note].filter(x=>x).join(' - '))}</td></tr>`;}).join('');
+  if(h!==oidKey){oidKey=h;$('oid-tb').innerHTML=h||'<tr><td colspan=10 class=muted>nothing to show</td></tr>';}}
+setInterval(()=>{if($('oidview').style.display==='block'&&$('oid-auto').checked&&OID&&!OID.running&&Date.now()-oidAuto>15000){oidAuto=Date.now();readOids('catalog');}},1000);
 init();
 </script></body></html>

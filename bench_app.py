@@ -47,15 +47,28 @@ import isitepro_oid_catalog as cat  # noqa: E402
 import isr_snmp_function_test as ft  # noqa: E402
 from isr_snmp_function_test import R, SRC, Client, Mock, TrapListener, build_msg  # noqa: E402
 
-VERSION = "1.0"
+VERSION = "1.1"
 SYSUP = "1.3.6.1.2.1.1.3.0"
 POLL = [("up", SYSUP), ("src", R + ".4.1.0"), ("outV", R + ".4.4.1.2.1"), ("inV", R + ".3.3.1.3.1"),
         ("batt", R + ".2.1.0"), ("onBatt", R + ".2.2.0"), ("alarms", R + ".6.1.0"), ("s82", R + ".8.2.0"),
-        ("s83", R + ".8.3.0"), ("s84", R + ".8.4.0"), ("test", R + ".7.3.0"), ("outTraps", "1.3.6.1.2.1.11.29.0")]
+        ("s83", R + ".8.3.0"), ("s84", R + ".8.4.0"), ("test", R + ".7.3.0"), ("outTraps", "1.3.6.1.2.1.11.29.0"),
+        ("ppc", cat.PPC + ".4.1.1.0"), ("load", R + ".4.4.1.5.1"), ("outW", R + ".4.4.1.4.1"), ("outHz", R + ".4.2.0")]
 POLL_KEYS = [k for k, _ in POLL]
+DERIVED = ["outV_V", "inV_V", "state", "alarm_ids", "state_why"]     # extra poll.csv columns (worked out here)
+ALARM_DESCR = R + ".6.2.1.2"
 IDENT = [("agent", R + ".1.4.0"), ("model", R + ".1.2.0"), ("upsFw", R + ".1.3.0"), ("sysName", "1.3.6.1.2.1.1.5.0"),
          ("sysDescr", "1.3.6.1.2.1.1.1.0"), ("mfr", R + ".1.1.0")]
 TRAP_NAME = {t["id"]: t["name"] for t in cat.TRAPS}
+CAT_BY_OID = {o["oid"]: o for o in cat.O}
+VOLT_OIDS = {o["oid"] for o in cat.O if "Voltage" in o["name"] and o["oid"].startswith(R)
+             and o["name"] != "upsBatteryVoltage"}        # battery voltage is 0.1 V by RFC 1628
+
+
+def _dyn_name(oid):
+    for col, nm in (("1", "upsAlarmId"), ("2", "upsAlarmDescr"), ("3", "upsAlarmTime")):
+        if oid.startswith(R + ".6.2.1.%s." % col):
+            return "%s.%s" % (nm, oid.rsplit(".", 1)[-1])
+    return ""
 CTL = {c["id"]: c for c in cat.CONTROLS}
 OFF_V = ft.OFF_V
 YN = ["yes", "no", "unsure"]
@@ -65,23 +78,89 @@ def now_iso(t=None):
     return datetime.datetime.fromtimestamp(t or time.time()).isoformat(timespec="seconds")
 
 
-def out_is_on(src, outV):
-    if src is None and outV is None:
+PPC_ST = {1: "unknown", 2: "onLine", 3: "onBattery", 4: "onBoost", 5: "sleeping", 6: "onBypass", 7: "rebooting",
+          8: "standBy", 9: "onBuck"}
+STATE_TXT = {"on": "ON (inverter)", "bypass": "BYPASS (inverter off, load on input)", "off": "OFF", None: "unknown"}
+DEFAULT_UNIT = {"bypass": "unset", "vscale": "auto", "off_v": OFF_V}
+
+
+def unit_cfg(meta):
+    u = dict(DEFAULT_UNIT)
+    u.update({k: meta[k] for k in DEFAULT_UNIT if meta.get(k) not in (None, "")})
+    try:
+        u["off_v"] = float(u["off_v"])
+    except (TypeError, ValueError):
+        u["off_v"] = float(OFF_V)
+    return u
+
+
+def volts(raw, key, unit, auto):
+    """Scaled volts from a raw upsOutputVoltage / upsInputVoltage. RFC 1628 says 1 V units; the bench unit has served
+    0.1 V (1200 for 120 V). auto: a key is taken as 0.1 V once it has read over 400 (no ISR reads that in volts)."""
+    if not isinstance(raw, int):
         return None
-    if isinstance(outV, int):
-        return outV >= OFF_V
-    return src not in (1, 2)          # 28062 serves 1 (other) for output off (deviation D-9)
+    f = {"1": 1.0, "0.1": 0.1}.get(str(unit["vscale"]))
+    if f is None:
+        f = 0.1 if auto.get(key) else 1.0
+    return round(raw * f, 1)
+
+
+def classify(d, alarms, unit):
+    """Output state from every state OID, not from the voltage alone.
+    Returns (state, why): state 'on' = inverter supplies the load, 'bypass' = inverter off and the load is on the
+    input through the bypass relay, 'off' = no output, None = cannot tell.
+      bypass signs : upsOutputSource 4, PPC upsBaseOutputStatus 6, alarm upsAlarmOnBypass (9)
+      off signs    : upsOutputSource 1 / 2 (28062 serves 1 for off, D-9), PPC 5 / 7 / 8, alarms 11 / 12 / 14 / 15
+      on signs     : upsOutputSource 3 / 5 / 6 / 7, PPC 2 / 3 / 4 / 9
+      voltage      : below the off limit = off (reliable); above it means little, the DSP copies the input voltage
+                     to the output reading while on bypass.
+    A unit with no bypass fitted still flags bypass when the inverter stops (the DSP requests it regardless), so
+    there the bypass signs mean OFF."""
+    src, ppc, v = d.get("src"), d.get("ppc"), d.get("outV_V")
+    al = set(alarms or [])
+    why = []
+    byp = [x for x, c in (("source=bypass", src == 4), ("PPC=onBypass", ppc == 6), ("alarm OnBypass", 9 in al)) if c]
+    off = [x for x, c in (("source=%s" % SRC.get(src), src in (1, 2)), ("PPC=%s" % PPC_ST.get(ppc), ppc in (5, 7, 8)),
+                          ("alarm OutputOffAsRequested", 11 in al), ("alarm UpsOffAsRequested", 12 in al),
+                          ("alarm UpsOutputOff", 14 in al), ("alarm UpsSystemOff", 15 in al)) if c]
+    on = [x for x, c in (("source=%s" % SRC.get(src), src in (3, 5, 6, 7)), ("PPC=%s" % PPC_ST.get(ppc), ppc in (2, 3, 4, 9))) if c]
+    low = isinstance(v, (int, float)) and v < unit["off_v"]
+    if byp:
+        st = "bypass" if unit["bypass"] == "yes" else "off"
+        why = byp + ([] if st == "bypass" else ["no bypass fitted: output is off"])
+    elif off:
+        st, why = "off", off
+    elif low:
+        st, why = "off", ["%.0f V < %.0f V" % (v, unit["off_v"])] + (["but " + ", ".join(on)] if on else [])
+    elif on:
+        st, why = "on", on
+    elif isinstance(v, (int, float)):
+        st, why = "on", ["%.0f V" % v]
+    else:
+        return None, ""
+    return st, "; ".join(why)
 
 
 # ====================================================================== the test plan
-def Q(key, text, opts=None):
-    return {"key": key, "text": text, "opts": opts or YN}
+def Q(key, text, opts=None, text_bypass=None, only=None):
+    q = {"key": key, "text": text, "opts": opts or YN}
+    if text_bypass:
+        q["text_bypass"] = text_bypass        # wording used when the unit has a bypass
+    if only:
+        q["only"] = only                      # "bypass": asked only when the unit has a bypass
+    return q
 
 
-Q_OFF = Q("out_off", "Did the UPS output turn OFF (load off)?")
-Q_ON = Q("out_on", "Did the UPS output turn ON (load on)?")
-Q_BACK = Q("out_back", "Did the output come back ON by itself?")
-Q_STAY = Q("out_stayed", "Did the output stay ON the whole time?")
+Q_OFF = Q("out_off", "Did the UPS output turn OFF (load off)?",
+          text_bypass="Did the INVERTER turn off (load dropped, or moved to bypass)?")
+Q_BYP = Q("load_bypass", "Did the load stay powered from the input (transfer to bypass) instead of dropping?",
+          ["yes, on bypass", "no, load dropped", "unsure"], only="bypass")
+Q_ON = Q("out_on", "Did the UPS output turn ON (load on)?",
+         text_bypass="Did the INVERTER take the load again (back from bypass / off to inverter)?")
+Q_BACK = Q("out_back", "Did the output come back ON by itself?",
+           text_bypass="Did the INVERTER take the load back by itself (off bypass)?")
+Q_STAY = Q("out_stayed", "Did the output stay ON the whole time?",
+           text_bypass="Did the inverter stay on the whole time (no transfer to bypass)?")
 Q_UNIT = Q("unit_off", "Did the whole UPS / SNMP module lose power (display or LEDs dark)?")
 Q_VIS = Q("visible", "Did anything visible happen on the UPS (output, display, alarm, beeper)?")
 
@@ -94,8 +173,8 @@ def ctl(cid, title, effect, delay, cmds=None, watch=None, pre=None, rb=None, que
         watch = {"none": 12, "reject": 8, "test": 40, "off": delay + 60, "on": delay + 60, "offon": delay + 90,
                  "stay_on": delay + 45}[effect]
     if questions is None:
-        questions = {"none": [Q_VIS], "reject": [Q_VIS], "test": [Q_VIS], "off": [Q_OFF, Q_UNIT],
-                     "on": [Q_ON], "offon": [Q_OFF, Q_BACK, Q_UNIT], "stay_on": [Q_STAY]}[effect]
+        questions = {"none": [Q_VIS], "reject": [Q_VIS], "test": [Q_VIS], "off": [Q_OFF, Q_BYP, Q_UNIT],
+                     "on": [Q_ON], "offon": [Q_OFF, Q_BYP, Q_BACK, Q_UNIT], "stay_on": [Q_STAY]}[effect]
     return dict(id=cid, sec="Control functions (SNMP SET)", kind="control", title=title, effect=effect, delay=delay,
                 cmds=cmds, watch=watch, pre=pre, rb=rb, questions=questions, needs_battery=needs_battery,
                 frame=c["frame"], dsp=c["dsp"], bench=c["bench"], expect=c["expect"], safety=c["safety"], why=why,
@@ -111,7 +190,8 @@ def _vtxt(v):
 PLAN = [
     dict(id="S-1", sec="Set-up", kind="info", title="Connection and unit details",
          why="Confirms the Pi can reach the module and records which unit and firmware is under test.",
-         how=["Fill in the operator, unit serial and whether a battery is fitted.",
+         how=["Fill in the operator, unit serial and whether a battery is fitted. Set the unit type (bypass fitted or not) "
+              "and the voltage units under Unit settings on the left.",
               "On the module web page (SNMP settings) the community's manager address and the trap receiver "
               "must both be this Pi's address (shown at the top of this page). Tick the box once done.",
               "Press Check connection."]),
@@ -197,7 +277,9 @@ class DemoUPS(Mock):
     def __init__(self, trap_port, like28062=False):
         super().__init__(trap_port)
         self.like28062 = like28062
+        self.bypass = False             # set from the page's unit settings: a bypass unit goes to bypass when the inverter stops
         self.dead, self.boot, self.gens, self.dl = False, time.time(), {}, {}
+        self.db[R + ".3.3.1.3.1"] = (0x02, 1200 if like28062 else 120)     # 28062 bench: 0.1 V units
         self._out(True, quiet=True)
         self.db[R + ".8.2.0"] = self.db[R + ".8.3.0"] = self.db[R + ".8.4.0"] = (0x02, 0)
 
@@ -207,8 +289,20 @@ class DemoUPS(Mock):
         t.start()
 
     def _out(self, on, quiet=False):
-        self.db[R + ".4.1.0"] = (0x02, 3 if on else 1)
-        self.db[R + ".4.4.1.2.1"] = (0x02, 240 if on else 0)
+        byp = not on and self.bypass
+        vin = self.db[R + ".3.3.1.3.1"][1]
+        self.db[R + ".4.1.0"] = (0x02, 3 if on else 4 if byp else (1 if self.like28062 else 2))
+        self.db[R + ".4.4.1.2.1"] = (0x02, vin if (on or byp) else 0)       # on bypass the DSP reports the input
+        self.db[cat.PPC + ".4.1.1.0"] = (0x02, 2 if on else 6 if byp else 8)
+        self.db[R + ".4.4.1.5.1"] = (0x02, 7 if (on or byp) else 0)
+        for k in [k for k in self.db if k.startswith(R + ".6.2.1.") and not k.endswith(".1")]:
+            del self.db[k]                                     # row 1 = the permanent BatteryBad of the bench unit
+        if not on:
+            aid = 9 if byp else 14
+            self.db[R + ".6.2.1.1.2"] = (0x02, 2)
+            self.db[R + ".6.2.1.2.2"] = (0x06, cat.WELL_KNOWN + ".%d" % aid)
+            self.db[R + ".6.2.1.3.2"] = (0x43, 0)
+        self.keys = sorted(self.db, key=ft.oid_key)
         if not quiet and not self.dead:
             n = 14
             self.trap(cat.NS_ENT, 6, 4 if on else 3, [(R + ".6.2.1.1.%d" % n, n),
@@ -331,7 +425,7 @@ class App:
             a.host, a.port, a.community, a.bind, a.trap_bind = "127.0.0.1", self.demo.port, Mock.RW_COMMUNITY, None, "127.0.0.1"
             a.ro_community = Mock.RO_COMMUNITY
         self.me = "127.0.0.1" if a.demo else (ft_source_ip(a.host) or "?")
-        root = Path(a.out) if a.out else HERE / ("bench_sessions_demo" if a.demo else "bench_sessions")
+        self.root = root = Path(a.out) if a.out else HERE / ("bench_sessions_demo" if a.demo else "bench_sessions")
         root.mkdir(parents=True, exist_ok=True)
         self.dir, self.s = self._open_session(root, a.new)
         self.cmd = Client(a.host, a.port, a.community, False, 3.0, 0, a.bind)
@@ -340,6 +434,8 @@ class App:
         self.live = {}
         self.mod_state, self.fails, self.lost_at, self.last_up, self.last_up_t, self.out_on = "unknown", 0, None, None, None, None
         self.ping = None
+        self.out_st, self.alarm_ids, self.alarm_t, self.poll_skip = None, [], 0.0, set()
+        self.oid_job = {"running": False, "done": 0, "total": 0, "mode": "", "rows": [], "time": None, "prev": {}}
         self.cur = None            # {"id", "att", "phase", ...} the running attempt
         self.stop_watch = False
         self.done_flag = False
@@ -350,16 +446,86 @@ class App:
         except OSError as e:
             self.trap_err = ("Trap receiver NOT running: cannot listen on UDP %d (%s). Run with sudo, or stop "
                              "trap_monitor.py / the other test first." % (a.trap_port, e.strerror or e))
-        self.poll_f = open(self.dir / "poll.csv", "a", newline="", encoding="utf-8")
-        self.poll_w = csv.writer(self.poll_f)
-        if self.poll_f.tell() == 0:
-            self.poll_w.writerow(["time", "epoch", "snmp_ok", "ms", "ping", "module"] + POLL_KEYS + ["step", "event"])
-        self.events_f = open(self.dir / "events.jsonl", "a", encoding="utf-8")
+        self._open_files()
+        self._sync_demo()
         self.event("app", "bench app %s started (%s), module %s:%d community '%s', this machine %s%s" % (
             VERSION, "DEMO" if a.demo else "live", a.host, a.port, a.community, self.me,
             "" if self.listener else "; " + self.trap_err))
         for fn in (self._poll_loop, self._ping_loop):
             threading.Thread(target=fn, daemon=True).start()
+
+    POLL_HEAD = ["time", "epoch", "snmp_ok", "ms", "ping", "module"] + POLL_KEYS + DERIVED + ["step", "event"]
+
+    def _open_files(self):
+        p = self.dir / "poll.csv"
+        if p.exists() and p.stat().st_size:
+            with open(p, encoding="utf-8") as f:
+                head = f.readline().strip().split(",")
+            if head != self.POLL_HEAD:                 # written by an older app version: keep it, start a new file
+                n = 1
+                while (self.dir / ("poll_v%d.csv" % n)).exists():
+                    n += 1
+                os.replace(p, self.dir / ("poll_v%d.csv" % n))
+        self.poll_f = open(p, "a", newline="", encoding="utf-8")
+        self.poll_w = csv.writer(self.poll_f)
+        if self.poll_f.tell() == 0:
+            self.poll_w.writerow(self.POLL_HEAD)
+        self.events_f = open(self.dir / "events.jsonl", "a", encoding="utf-8")
+        if self.listener:
+            f = open(self.dir / "traps.csv", "a", newline="", encoding="utf-8")
+            old, w = self.listener.f, csv.writer(f)
+            if f.tell() == 0:
+                w.writerow(["time", "from", "kind", "enterprise / trapOID", "generic", "specific", "catalog id", "form", "varbinds"])
+                f.flush()
+            if os.path.abspath(os.fspath(old.name)) != os.path.abspath(os.fspath(f.name)):
+                self.listener.f, self.listener.w = f, w
+                old.close()
+            else:
+                f.close()
+
+    def unit(self):
+        return unit_cfg(self.s["meta"])
+
+    def _sync_demo(self):
+        if self.demo:
+            was = self.demo.bypass
+            self.demo.bypass = self.unit()["bypass"] == "yes"
+            if was != self.demo.bypass and self.demo.db[R + ".4.1.0"][1] != 3:
+                self.demo._out(False, quiet=True)          # redo the off state for the new unit type
+
+    def new_session(self, keep):
+        """Close this session (report built) and start a fresh one; the poller and trap receiver keep running."""
+        with self.lock:
+            if self.cur:
+                return {"error": "Step %s is still open - finish it (or save its answers) first." % self.cur["id"]}
+        try:
+            build_report(self)
+        except Exception:
+            traceback.print_exc()
+        old_dir = self.dir.name
+        self.event("app", "Session closed by the operator; a new session is started")
+        with self.lock:
+            self.s["closed"] = True
+            self.save()
+            meta = dict(self.s["meta"])
+            vauto = dict(self.s.get("vscale_auto", {}))
+            conn = dict(self.s.get("conn", {}))
+            d, s = self._open_session(self.root, True)
+            if keep:
+                s["meta"].update({k: v for k, v in meta.items() if k != "notes"})
+                s["vscale_auto"] = vauto
+            self.poll_f.close()
+            self.events_f.close()
+            self.dir, self.s = d, s
+            self._open_files()
+            self.out_st = None
+            self.save()
+        self._sync_demo()
+        self.event("app", "New session %s (previous %s%s), bench app %s, module %s:%d" % (
+            d.name, old_dir, ", unit settings kept" if keep else "", VERSION, self.a.host, self.a.port))
+        if conn and keep:
+            self.event("note", "Previous session's unit: agent %s, model %s" % (conn.get("agent"), conn.get("model")))
+        return {"ok": True, "session": d.name, "previous": old_dir}
 
     # ------------------------------------------------------------ session store
     def _open_session(self, root, new):
@@ -370,6 +536,10 @@ class App:
                     try:
                         s = json.loads(p.read_text(encoding="utf-8"))
                         if not s.get("closed"):
+                            for k, v in DEFAULT_UNIT.items():       # session from app 1.0
+                                s["meta"].setdefault(k, v)
+                            s.setdefault("vscale_auto", {})
+                            s.setdefault("oid_snaps", [])
                             return d, s
                     except Exception:
                         pass
@@ -378,8 +548,8 @@ class App:
         d.mkdir(parents=True, exist_ok=True)
         s = {"created": now_iso(), "app": VERSION, "demo": self.a.demo or False, "closed": False,
              "meta": {"operator": "", "serial": "", "model_label": "ISR301UB46C-A1A2A10B", "battery": "no",
-                      "receiver_set": False, "notes": ""},
-             "conn": {}, "steps": {}, "restores": [], "events": [], "traps": []}
+                      "receiver_set": False, "notes": "", **DEFAULT_UNIT},
+             "conn": {}, "steps": {}, "restores": [], "events": [], "traps": [], "vscale_auto": {}, "oid_snaps": []}
         return d, s
 
     def save(self):
@@ -426,19 +596,52 @@ class App:
             time.sleep(2)
 
     def _sample(self):
+        """One GET with every poll object. An object the agent does not serve (noSuchName) is dropped from later polls."""
         d, ok, ms = {}, False, None
+        want = [(k, o) for k, o in POLL if k not in self.poll_skip]
         try:
-            es, ei, vbs, ms = self.poll_c.request(0xA0, [(o, None) for _, o in POLL], retries=0)
-            if es:
-                for k, o in POLL:
-                    r = self.poll_c.get(o, retries=0)
-                    d[k] = None if r.err else r.val
-                ok = any(v is not None for v in d.values())
-            else:
-                d, ok = {k: v for (k, _), (_, _, v) in zip(POLL, vbs)}, True
+            for _ in range(3):
+                es, ei, vbs, ms = self.poll_c.request(0xA0, [(o, None) for _, o in want], retries=0)
+                if es == 2 and 1 <= ei <= len(want):            # noSuchName: drop that object, ask again
+                    k = want[ei - 1][0]
+                    self.poll_skip.add(k)
+                    self.event("note", "Poll: the agent does not serve %s (%s) - no longer polled" % (k, want[ei - 1][1]))
+                    want = want[:ei - 1] + want[ei:]
+                    continue
+                if es:
+                    for k, o in want:
+                        r = self.poll_c.get(o, retries=0)
+                        d[k] = None if r.err else r.val
+                    ok = any(v is not None for v in d.values())
+                else:
+                    d, ok = {k: (None if isinstance(v, tuple) else v) for (k, _), (_, _, v) in zip(want, vbs)}, True
+                break
         except socket.timeout:
             pass
         return d, ok, ms
+
+    def _alarms(self):
+        """Alarm ids in the upsAlarmTable (walk of upsAlarmDescr), every 3 s. None = could not read."""
+        if time.time() - self.alarm_t < 3:
+            return self.alarm_ids
+        self.alarm_t = time.time()
+        rows, cur = [], ALARM_DESCR
+        for _ in range(40):
+            r = self.poll_c.next(cur)
+            if r.err == "timeout":
+                return self.alarm_ids                    # keep the last list
+            if r.err or not r.oid.startswith(ALARM_DESCR + "."):
+                break
+            rows.append(r)
+            cur = r.oid
+        ids = []
+        for r in rows:
+            try:
+                ids.append(int(str(r.val).rsplit(".", 1)[-1]))
+            except (ValueError, TypeError):
+                pass
+        self.alarm_ids = sorted(set(ids))
+        return self.alarm_ids
 
     def _poll_loop(self):
         while True:
@@ -453,6 +656,21 @@ class App:
         d, ok, ms = self._sample()
         t = time.time()
         evs = []
+        unit = self.unit()
+        if ok:
+            vauto = self.s.setdefault("vscale_auto", {})
+            for k in ("outV", "inV"):
+                raw = d.get(k)
+                if isinstance(raw, int) and raw > 400 and not vauto.get(k) and unit["vscale"] == "auto":
+                    vauto[k] = now_iso(t)
+                    evs.append(("voltage_scale", "%s reads %d: taken as 0.1 V units (%.1f V). RFC 1628 says 1 V units "
+                                "- deviation. Change it under Unit settings if wrong." % (
+                                    "upsOutputVoltage" if k == "outV" else "upsInputVoltage", raw, raw / 10.0)))
+                d[k + "_V"] = volts(raw, k, unit, vauto)
+            al = self._alarms()
+            d["alarm_ids"] = al
+            st, swhy = classify(d, al, unit)
+            d["state"], d["state_why"] = st, swhy
         if ok:
             if self.mod_state == "lost":
                 evs.append(("module_back", "Module answers SNMP again after %.0f s without answer" % (t - self.lost_at)))
@@ -464,34 +682,38 @@ class App:
             if isinstance(up, int):
                 self.last_up, self.last_up_t = up, t
             self.mod_state, self.fails = "up", 0
-            on = out_is_on(d.get("src"), d.get("outV"))
-            if on is not None and self.out_on is not None and on != self.out_on:
-                evs.append(("output_on" if on else "output_off", "Output %s (source %s, %s V)" % (
-                    "ON" if on else "OFF", SRC.get(d.get("src"), d.get("src")), d.get("outV"))))
-            elif on is not None and self.out_on is None and self.hist:
-                evs.append(("output_state", "Output is %s (source %s, %s V)" % (
-                    "ON" if on else "OFF", SRC.get(d.get("src"), d.get("src")), d.get("outV"))))
-            if on is not None:
-                self.out_on = on
+            st = d.get("state")
+            vt = "%s V" % d.get("outV_V") + (" (raw %s)" % d.get("outV") if d.get("outV_V") != d.get("outV") else "")
+            if st is not None and self.out_st is not None and st != self.out_st:
+                evs.append(({"on": "output_on", "off": "output_off", "bypass": "output_bypass"}[st],
+                            "Output %s - %s, %s" % (STATE_TXT[st], d.get("state_why"), vt)))
+            elif st is not None and self.out_st is None and self.hist:
+                evs.append(("output_state", "Output is %s - %s, %s" % (STATE_TXT[st], d.get("state_why"), vt)))
+            if st is not None:
+                self.out_st = st
+                self.out_on = st == "on"
         else:
             self.fails += 1
             if self.fails >= 3 and self.mod_state != "lost":
                 self.lost_at = t - 2 * self.a.poll
                 self.mod_state = "lost"
-                self.out_on = None
+                self.out_on = self.out_st = None
                 evs.append(("module_lost", "Module stopped answering SNMP (3 polls in a row); ping %s" % (
                     {True: "still answers", False: "no answer either (no power / no network)", None: "n/a"}[self.ping])))
         sample = dict(t=t, ok=ok, ms=round(ms, 1) if ms else None, ping=self.ping, module=self.mod_state,
-                      on=self.out_on, **{k: d.get(k) for k in POLL_KEYS})
+                      on=self.out_on if ok else None, st=d.get("state") if ok else None,
+                      **{k: d.get(k) for k in POLL_KEYS + DERIVED})
         self.live = sample
         self.hist.append(sample)
         for kind, text in evs:
             self.event(kind, text)
         step = "%s#%d" % (self.cur["id"], self.cur["att"]["n"]) if self.cur else ""
-        self.poll_w.writerow([now_iso(t), "%.2f" % t, int(ok), sample["ms"] or "", {True: 1, False: 0, None: ""}[self.ping],
-                              self.mod_state] + [("" if d.get(k) is None else d.get(k)) for k in POLL_KEYS]
-                             + [step, "; ".join(x[0] for x in evs)])
-        self.poll_f.flush()
+        cell = lambda v: "" if v is None else (" ".join(map(str, v)) if isinstance(v, list) else v)     # noqa: E731
+        with self.lock:
+            self.poll_w.writerow([now_iso(t), "%.2f" % t, int(ok), sample["ms"] or "", {True: 1, False: 0, None: ""}[self.ping],
+                                  self.mod_state] + [cell(d.get(k)) for k in POLL_KEYS + DERIVED]
+                                 + [step, "; ".join(x[0] for x in evs)])
+            self.poll_f.flush()
         self._new_traps()
 
     def _new_traps(self):
@@ -523,7 +745,7 @@ class App:
         st = self.s["steps"].setdefault(sid, {"attempts": [], "override": None, "na": None})
         att = {"n": len(st["attempts"]) + 1, "started": time.time(), "start_time": now_iso(), "ended": None,
                "phase": "running", "cmds": [], "events": [], "answers": {}, "notes": "", "evidence": {},
-               "verdict": None, "why": "", "pre": dict(self.live), "precondition_ok": None}
+               "verdict": None, "why": "", "pre": dict(self.live), "precondition_ok": None, "unit": self.unit()}
         st["attempts"].append(att)
         st["na"] = None
         self.cur = {"id": sid, "att": att}
@@ -685,12 +907,16 @@ class App:
         samples = [h for h in list(self.hist) if t0 - 0.01 <= h["t"] <= t1]
         ev = {"window_s": round(t1 - t0, 1), "samples": len(samples), "answered": sum(1 for h in samples if h["ok"])}
         pre_on = att["pre"].get("on")
-        ev["pre_output"] = {True: "ON", False: "OFF", None: "unknown"}[pre_on]
-        off_t = on_t = back_t = None
+        pre_st = att["pre"].get("st")
+        ev["pre_output"] = {"on": "ON", "off": "OFF", "bypass": "BYPASS"}.get(pre_st) or             {True: "ON", False: "OFF", None: "unknown"}[pre_on]
+        off_t = on_t = back_t = byp_t = None
         lost = [h for h in samples if not h["ok"]]
+        states = collections.Counter(h.get("st") or "?" for h in samples if h["ok"])
         for h in samples:
             if h["ok"] and h["on"] is False and off_t is None:
-                off_t = h["t"]
+                off_t = h["t"]                      # inverter no longer supplies the load: off or bypass
+            if h["ok"] and h.get("st") == "bypass" and byp_t is None:
+                byp_t = h["t"]
             if h["ok"] and h["on"] is True and on_t is None and (pre_on is False or off_t is not None or
                                                                    step.get("effect") == "on"):
                 on_t = h["t"]
@@ -700,6 +926,15 @@ class App:
             ev["off_by_loss"] = True              # module went away: output state unknown, operator decides
         if step.get("effect") == "on" and pre_on is True:
             on_t = None
+        if byp_t and step.get("effect") in ("off", "offon"):     # a turn-on step starting on bypass is its precondition
+            ev["bypass_dt"] = round(byp_t - t0, 1)
+        ev["states_seen"] = ", ".join("%s %d" % (k, n) for k, n in states.most_common())
+        whys = [h.get("state_why") for h in samples if h["ok"] and h.get("state_why")]
+        if whys:
+            ev["state_signals"] = "; ".join(sorted(set(whys))[:4])
+        vs = [h.get("outV_V") for h in samples if h["ok"] and h.get("outV_V") is not None]
+        if vs:
+            ev["outV_range"] = "%s..%s V" % (min(vs), max(vs))
         ev.update(off_t=off_t, on_t=on_t, back_t=back_t,
                   off_dt=round(off_t - t0, 1) if off_t else None, on_dt=round(on_t - t0, 1) if on_t else None,
                   back_dt=round(back_t - t0, 1) if back_t else None,
@@ -796,9 +1031,21 @@ class App:
             return {"ok": True}
         if act == "meta":
             with self.lock:
+                before = self.unit()
                 self.s["meta"].update({k: v for k, v in (body.get("meta") or {}).items() if k in self.s["meta"]})
+                after = self.unit()
+                if after["vscale"] != "auto" or body.get("reset_auto"):
+                    self.s["vscale_auto"] = {}
+            self._sync_demo()
+            ch = ["%s %s -> %s" % (k, before[k], after[k]) for k in after if before[k] != after[k]]
+            if ch:
+                self.event("settings", "Unit settings changed: " + ", ".join(ch))
             self.save()
             return {"ok": True}
+        if act == "read_oids":
+            return self.read_oids(body.get("mode", "catalog"))
+        if act == "new_session":
+            return self.new_session(bool(body.get("keep", True)))
         if act == "restore":
             what = body.get("what")
             c = {"cancel": {"oid": R + ".8.2.0", "value": -1, "label": "restore: upsShutdownAfterDelay = -1 (cancel)"},
@@ -824,10 +1071,125 @@ class App:
             return {"ok": True}
         return {"error": "unknown action"}
 
+    # ------------------------------------------------------------ every OID, for the "All OIDs" page
+    def read_oids(self, mode):
+        """mode 'catalog': GET each of the catalogued objects (+ the alarm table rows); 'walk': GETNEXT through the
+        whole agent from 1.3.6.1 and show everything it serves, in the catalogue or not. Runs in the background."""
+        with self.lock:
+            if self.oid_job["running"]:
+                return {"error": "A read is already running."}
+            prev = {r["oid"]: r.get("value") for r in self.oid_job["rows"]}
+            self.oid_job.update(running=True, done=0, total=len(cat.O) if mode == "catalog" else 0, mode=mode,
+                                rows=[], prev=prev, started=time.time(), error="")
+        threading.Thread(target=self._read_oids, args=(mode,), daemon=True).start()
+        return {"ok": True}
+
+    def _row(self, oid, r, o=None):
+        o = o or CAT_BY_OID.get(oid) or CAT_BY_OID.get(oid.rsplit(".", 1)[0] + ".0") or {}
+        val = None if r.err else _vtxt(r.val) if isinstance(r.val, tuple) else r.val
+        row = {"oid": oid, "name": o.get("name") or _dyn_name(oid), "group": o.get("group", ""), "access": o.get("access", ""),
+               "units": o.get("units", ""), "values": o.get("values", ""), "note": o.get("note", ""),
+               "in_catalog": bool(o), "type": ft.TAGS.get(r.tag, r.tag) if r.tag is not None else "", "value": val,
+               "err": r.err or "", "ms": round(r.ms or 0, 1)}
+        if isinstance(val, int) and oid in VOLT_OIDS:
+            row["scaled"] = "%.1f V" % (val * (0.1 if val > 400 else 1.0)) + (" (raw is 0.1 V units)" if val > 400 else "")
+        if isinstance(val, int):
+            if oid == R + ".4.1.0":
+                row["scaled"] = SRC.get(val, "?")
+            elif oid == cat.PPC + ".4.1.1.0":
+                row["scaled"] = PPC_ST.get(val, "?")
+            elif oid == R + ".2.1.0":
+                row["scaled"] = {1: "unknown", 2: "normal", 3: "low", 4: "depleted"}.get(val, "?")
+        if isinstance(val, str) and val.startswith(cat.WELL_KNOWN + "."):
+            try:
+                row["scaled"] = cat.ALARM_NAME.get(int(val.rsplit(".", 1)[-1]), "")
+            except ValueError:
+                pass
+        return row
+
+    def _read_oids(self, mode):
+        c = Client(self.a.host, self.a.port, self.a.community, False, 1.2, 0, self.a.bind)
+        rows, timeouts = [], 0
+        try:
+            if mode == "catalog":
+                for o in cat.O:
+                    r = c.get(o["oid"])
+                    rows.append(self._row(o["oid"], r, o))
+                    timeouts = timeouts + 1 if r.err == "timeout" else 0
+                    self.oid_job["done"] = len(rows)
+                    self.oid_job["rows"] = list(rows)
+                    if timeouts >= 5:
+                        self.oid_job["error"] = "Stopped: 5 timeouts in a row (module not answering)."
+                        break
+                cur = R + ".6.2"
+                for _ in range(80):                                   # alarm table rows (come and go)
+                    r = c.next(cur)
+                    if r.err or not r.oid.startswith(R + ".6.2."):
+                        break
+                    if r.oid not in CAT_BY_OID:                       # catalogued rows are read above
+                        rows.append(self._row(r.oid, r))
+                    cur = r.oid
+            else:
+                cur = "1.3.6.1"
+                for _ in range(3000):
+                    r = c.next(cur)
+                    if r.err == "timeout":
+                        timeouts += 1
+                        if timeouts >= 3:
+                            self.oid_job["error"] = "Stopped: module not answering."
+                            break
+                        continue
+                    if r.err or not r.oid or r.oid == cur:
+                        break
+                    timeouts = 0
+                    rows.append(self._row(r.oid, r))
+                    cur = r.oid
+                    self.oid_job["done"] = len(rows)
+                    if len(rows) % 10 == 0:
+                        self.oid_job["rows"] = list(rows)
+        except Exception as e:
+            traceback.print_exc()
+            self.oid_job["error"] = str(e)
+        finally:
+            try:
+                c.sock.close()
+            except (AttributeError, OSError):
+                pass
+        prev = self.oid_job.get("prev", {})
+        for r in rows:
+            r["changed"] = r["oid"] in prev and prev[r["oid"]] != r["value"]
+        t = time.time()
+        fn = "oids_%s_%s.csv" % (mode, datetime.datetime.fromtimestamp(t).strftime("%H%M%S"))
+        try:
+            with open(self.dir / fn, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["oid", "name", "group", "access", "type", "value", "meaning", "error", "ms", "in_catalog"])
+                for r in rows:
+                    w.writerow([r["oid"], r["name"], r["group"], r["access"], r["type"], r["value"], r.get("scaled", ""),
+                                r["err"], r["ms"], int(r["in_catalog"])])
+        except OSError as e:
+            print("oid csv not written:", e)
+        ok = sum(1 for r in rows if not r["err"])
+        with self.lock:
+            self.oid_job.update(running=False, rows=rows, time=t, file=fn)
+            self.s.setdefault("oid_snaps", []).append({"time": now_iso(t), "mode": mode, "file": fn, "n": len(rows), "ok": ok,
+                                                       "values": {r["oid"]: r["value"] for r in rows}})
+            self.s["oid_snaps"] = self.s["oid_snaps"][-5:]
+        self.event("oid_read", "All-OID read (%s): %d objects, %d answered, %d errors -> %s%s" % (
+            mode, len(rows), ok, len(rows) - ok, fn, ("; " + self.oid_job["error"]) if self.oid_job.get("error") else ""))
+
+    def oids(self):
+        j = self.oid_job
+        return {"running": j["running"], "done": j["done"], "total": j["total"], "mode": j["mode"], "time": j["time"],
+                "error": j.get("error", ""), "file": j.get("file", ""), "rows": j["rows"],
+                "s2": {r["id"]: r["result"] for r in _rows_of(self.s, "S-2").values()},
+                "cat_index": {o["oid"]: i for i, o in enumerate(cat.O, 1)}}
+
     # ------------------------------------------------------------ state for the page
     def state(self):
         with self.lock:
-            hist = [[round(h["t"], 1), h["outV"] if h["ok"] else None, 1 if h["ok"] else 0, h["inV"] if h["ok"] else None]
+            hist = [[round(h["t"], 1), h.get("outV_V") if h["ok"] else None, 1 if h["ok"] else 0,
+                     h.get("inV_V") if h["ok"] else None, h.get("st") or ""]
                     for h in list(self.hist)[-900:]]
             cur = None
             if self.cur:
@@ -844,11 +1206,15 @@ class App:
                              "na": st.get("na"), "override": st.get("override")})
             lv = dict(self.live)
             lv["srcName"] = SRC.get(lv.get("src"), lv.get("src"))
+            lv["ppcName"] = PPC_ST.get(lv.get("ppc"), lv.get("ppc"))
+            lv["alarmNames"] = [cat.ALARM_NAME.get(x, str(x)).replace("upsAlarm", "") for x in (lv.get("alarm_ids") or [])]
             return {"live": lv, "module": self.mod_state, "hist": hist, "now": time.time(),
                     "traps": self.s["traps"][-40:], "events": self.s["events"][-60:], "plan": plan, "cur": cur,
                     "meta": self.s["meta"], "conn": self.s["conn"], "demo": bool(self.demo), "demo_kind": self.a.demo or "", "pi": self.me,
                     "host": self.a.host, "community": self.a.community, "trap_err": self.trap_err,
-                    "trap_port": self.a.trap_port, "session": self.dir.name, "restores": self.s["restores"][-5:]}
+                    "trap_port": self.a.trap_port, "session": self.dir.name, "restores": self.s["restores"][-5:],
+                    "unit": self.unit(), "vscale_auto": self.s.get("vscale_auto", {}), "poll_skip": sorted(self.poll_skip),
+                    "oid_job": {k: self.oid_job.get(k) for k in ("running", "done", "total", "mode", "time")}}
 
 
 def ft_source_ip(host):
@@ -918,14 +1284,19 @@ def judge(step, att, s):
     tol = max(5.0, 0.25 * step["delay"]) + 2
     lost = " Module stopped answering for %.0f s%s." % (ev["lost_s"], " and rebooted" if ev.get("module_rebooted") else "") \
         if ev.get("module_lost") else ""
+    unit = att.get("unit") or unit_cfg(s["meta"])
+    has_byp = unit["bypass"] == "yes"
     if eff in ("off", "offon"):
         saw = ev.get("off_dt")
         op_off = op("out_off")
+        op_byp = op("load_bypass")
         off = saw is not None or op_off == "yes"
         if saw is None and op_off == "yes" and ev.get("stayed_on") and not ev.get("module_lost"):
-            return "CHECK", ("%s. Operator says the output turned off, but SNMP read it ON for all %d polls of the "
-                             "%.0f s watch (module answering throughout) - check the load and the readings.") % (
-                rtxt, ev["answered"], ev["window_s"])
+            return "CHECK", ("%s. Operator says the %s turned off, but SNMP read it ON for all %d polls of the "
+                             "%.0f s watch (module answering throughout; signals: %s) - check the load and the readings.%s") % (
+                rtxt, "inverter" if has_byp else "output", ev["answered"], ev["window_s"], ev.get("state_signals", "-"),
+                " If the load went to bypass, the module did not report it in upsOutputSource, upsBaseOutputStatus "
+                "or the alarm table - a reporting defect." if has_byp else "")
         if not off:
             if op_off == "unsure" and ev.get("off_by_loss"):
                 return "CHECK", "%s; module went silent so the output state was not seen, operator unsure.%s" % (rtxt, lost)
@@ -940,9 +1311,25 @@ def judge(step, att, s):
             when = "turned off - seen by the operator, not by SNMP%s" % (
                 " (module silent)" if ev.get("module_lost") else "")
         v = "PASS" if good else "PARTIAL"
-        why = "%s; output %s." % (rtxt, when)
+        why = "%s; %s %s." % (rtxt, "inverter" if has_byp else "output", when)
         if saw is not None and abs(saw - exp_off) > tol:
             v, why = "PARTIAL", why + " Timing outside +/-%.0f s." % tol
+        bdt = ev.get("bypass_dt")
+        if has_byp and bdt is not None:
+            why += (" Load transferred to BYPASS at +%.1f s: the inverter is off but the load stays powered from the "
+                    "input (the DSP requests bypass whenever the inverter stops). RFC 1628 expects the output off; "
+                    "this is the expected behaviour of a bypass unit.%s") % (
+                bdt, " Operator says the load dropped - check." if op_byp == "no, load dropped" else "")
+            if op_byp == "no, load dropped":
+                v = "CHECK"
+        elif has_byp and op_byp == "yes, on bypass":
+            v = "PARTIAL" if v == "PASS" else v
+            why += (" Operator: the load went to bypass, but SNMP never reported bypass (states seen: %s) - "
+                    "upsOutputSource / upsBaseOutputStatus / upsAlarmOnBypass do not show the transfer." % ev.get("states_seen"))
+        elif not has_byp and "bypass" in (ev.get("state_signals") or "").lower():
+            why += " The module reported bypass although this unit has no bypass fitted: counted as output OFF."
+        if unit["bypass"] == "unset":
+            why += " (Unit type bypass / no bypass not set under Unit settings.)"
         if eff == "offon":
             back = ev.get("back_dt") is not None or op("out_back") == "yes"
             if back:
@@ -970,7 +1357,8 @@ def judge(step, att, s):
         if not on:
             return "FAIL", "%s, but the output stayed OFF for %.0f s.%s" % (rtxt, ev["window_s"], lost)
         v = "PASS" if good else "PARTIAL"
-        why = "%s; output on %s." % (rtxt, "after %.1f s (expected %d s)" % (saw, step["delay"]) if saw is not None else "(operator)")
+        why = "%s; output on %s%s." % (rtxt, "after %.1f s (expected %d s)" % (saw, step["delay"]) if saw is not None else "(operator)",
+                                       " - from bypass back to the inverter" if ev.get("pre_output") == "BYPASS" else "")
         if saw is not None and abs(saw - step["delay"]) > tol:
             v, why = "PARTIAL", why + " Timing outside +/-%.0f s." % tol
         if not good:
@@ -1048,18 +1436,30 @@ def chip(v):
 
 
 def load_poll(d):
+    """Volts are the scaled ones (outV_V / inV_V); older files only have raw values: over 400 taken as 0.1 V."""
     rows = []
-    p = d / "poll.csv"
-    if not p.exists():
-        return rows
-    with open(p, newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            try:
-                rows.append(dict(t=float(r["epoch"]), ok=r["snmp_ok"] == "1",
-                                 outV=int(r["outV"]) if r.get("outV") not in ("", None) else None,
-                                 inV=int(r["inV"]) if r.get("inV") not in ("", None) else None))
-            except (ValueError, KeyError):
-                pass
+    files = sorted(d.glob("poll_v*.csv")) + [d / "poll.csv"]
+
+    def num(r, k):
+        x = r.get(k + "_V")
+        if x not in ("", None):
+            return float(x)
+        x = r.get(k)
+        if x in ("", None):
+            return None
+        x = int(x)
+        return x / 10.0 if x > 400 else float(x)
+    for p in files:
+        if not p.exists():
+            continue
+        with open(p, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                try:
+                    rows.append(dict(t=float(r["epoch"]), ok=r["snmp_ok"] == "1", outV=num(r, "outV"), inV=num(r, "inV"),
+                                     st=r.get("state") or ""))
+                except (ValueError, KeyError, TypeError):
+                    pass
+    rows.sort(key=lambda r: r["t"])
     return rows
 
 
@@ -1076,8 +1476,9 @@ def svg_chart(poll, t0, t1, marks):
         out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" class="grid"/><text x="%d" y="%.1f" class="ax">%d V</text>'
                    % (L, W - 10, y(v), y(v), 2, y(v) + 3, v))
     for p in pts:
-        if not p["ok"]:
-            out.append('<rect x="%.1f" y="8" width="%.1f" height="%d" class="lost"/>' % (x(p["t"]) - 1, max(2, (W - L) / max(1, len(pts))), H - B - 8))
+        if not p["ok"] or p.get("st") == "bypass":
+            out.append('<rect x="%.1f" y="8" width="%.1f" height="%d" class="%s"/>' % (
+                x(p["t"]) - 1, max(2, (W - L) / max(1, len(pts))), H - B - 8, "lost" if not p["ok"] else "byp"))
     for key, cls in (("inV", "lin"), ("outV", "lout")):
         seg, segs = [], []
         for p in pts:
@@ -1111,6 +1512,9 @@ def _rows_of(s, sid):
 def coverage_table(s):
     """One row per catalogued object: its read result (S-2 G-n) and its write / function result (S-3 W-n or C-n)."""
     reads, writes = _rows_of(s, "S-2"), _rows_of(s, "S-3")
+    snaps = s.get("oid_snaps") or []
+    last = next((x for x in reversed(snaps) if x.get("mode") == "catalog"), snaps[-1] if snaps else None)
+    lastv = (last or {}).get("values", {})
     ctl_steps = collections.defaultdict(list)
     for st in PLAN:
         if st["kind"] == "control":
@@ -1142,9 +1546,11 @@ def coverage_table(s):
             if ids and any(step_status(s["steps"].get(x, {})) != "todo" for x in ids):
                 rw_done += 1
             wr = " &nbsp; ".join(parts) or '<span class="small">no write test</span>'
-        out.append("<tr><td class=id>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
-            html.escape(o["oid"]), html.escape(o["name"]), html.escape(o["access"]), chip(rd), wr))
-    note = ("Read: %d of %d objects tested in S-2. Write: %d of %d read-write objects tested (S-3 for text, config and the "
+        lv = lastv.get(o["oid"]) if o["oid"] in lastv else (g or {}).get("value")
+        out.append("<tr><td class=id>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+            html.escape(o["oid"]), html.escape(o["name"]), html.escape(o["access"]),
+            html.escape("" if lv is None else str(lv))[:60], chip(rd), wr))
+    note = (("Value = last All-OIDs read (%s). " % last["time"] if last else "") + "Read: %d of %d objects tested in S-2. Write: %d of %d read-write objects tested (S-3 for text, config and the "
             "spin lock; the control steps for 8.x, 7.1 and the PPC controls)." % (read_done, len(cat.O), rw_done, rw_total))
     return "".join(out), note
 
@@ -1196,10 +1602,11 @@ def build_report(app):
                 marks += [(e["t"], e.get("trap", "trap"), "trap") for e in att.get("events", []) if e["kind"] == "trap"]
                 marks += [(e["t"], e["kind"].replace("module_", "module ").replace("output_", "output "), "ev")
                           for e in att.get("events", []) if e["kind"] in ("module_lost", "module_back", "module_rebooted",
-                                                                          "output_on", "output_off")]
+                                                                          "output_on", "output_off", "output_bypass")]
                 blk.append(svg_chart(poll, t0, t1, marks))
                 blk.append('<p class="legend"><span class="k lout"></span>output V <span class="k lin"></span>input V '
-                           '<span class="k lost"></span>no SNMP answer <span class="k mset"></span>SET '
+                           '<span class="k lost"></span>no SNMP answer <span class="k byp"></span>on bypass '
+                           '<span class="k mset"></span>SET '
                            '<span class="k mtrap"></span>trap</p>')
             keep = {k: v_ for k, v_ in (ev or {}).items() if k not in ("off_t", "on_t", "back_t", "trap_ids", "counts", "folder") and v_ not in (None, [], "")}
             if keep:
@@ -1240,6 +1647,34 @@ def build_report(app):
             t["id"], html.escape(t["name"]), chip("PASS") if got else chip("todo").replace("NOT RUN", "NOT SEEN"),
             len(got), ", ".join(steps_), html.escape(", ".join(form))))
     coverage, cov_n = coverage_table(s)
+    unit = unit_cfg(meta)
+    byp_txt = {"yes": "Yes - turning the inverter off moves the load to bypass (still powered from the input)",
+               "no": "No - turning the inverter off removes the output", "unset": "not set"}.get(unit["bypass"], unit["bypass"])
+    va = s.get("vscale_auto") or {}
+    vtxt = {"1": "1 V (set by operator)", "0.1": "0.1 V (set by operator)"}.get(str(unit["vscale"])) or (
+        "auto: " + (", ".join("%s read in 0.1 V units (from %s)" % ({"outV": "upsOutputVoltage", "inV": "upsInputVoltage"}[k], t)
+                              for k, t in va.items()) or "1 V units, as RFC 1628"))
+    ol = []
+    if va or str(unit["vscale"]) == "0.1":
+        ol.append("<li><b>Voltage scale:</b> %s served in 0.1 V units (e.g. 1200 for 120 V). RFC 1628 defines upsInputVoltage "
+                  "and upsOutputVoltage in 1 V units, so a manager would show 1200 V. Values in this report are scaled to volts; "
+                  "poll.csv keeps the raw readings.</li>" % html.escape(", ".join(
+                      {"outV": "upsOutputVoltage", "inV": "upsInputVoltage"}[k] for k in va) or "the voltages are"))
+    byp_steps = []
+    for st_ in PLAN:
+        for att in s["steps"].get(st_["id"], {}).get("attempts", []):
+            if st_.get("effect") in ("off", "offon") and (att.get("evidence") or {}).get("bypass_dt") is not None:
+                byp_steps.append("%s#%d (+%.1f s)" % (st_["id"], att["n"], att["evidence"]["bypass_dt"]))
+    if byp_steps:
+        ol.append("<li><b>Transfer to bypass:</b> after the inverter was turned off the load went to bypass in %s. %s</li>" % (
+            html.escape(", ".join(byp_steps)),
+            "This unit has a bypass: the inverter-off commands are judged as working, but the load stays powered from the "
+            "input. RFC 1628 upsShutdownAfterDelay / upsRebootWithDuration expect the output off, so a manager using them to "
+            "de-energise the load will not get that on a bypass unit." if unit["bypass"] == "yes" else
+            "The unit is set as having no bypass, so these count as output OFF; the module still reports bypass."))
+    if app.poll_skip:
+        ol.append("<li>Not served by the agent, so not polled: %s.</li>" % html.escape(", ".join(sorted(app.poll_skip))))
+    obs = ("<h2>Observations</h2><ul>%s</ul>" % "".join(ol)) if ol else ""
     restores = "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (r["time"], html.escape(r["label"]), r["reply"])
                        for r in s.get("restores", []))
     summary = " &nbsp; ".join("%s %d" % (chip(k), n) for k, n in sorted(counts.items()))
@@ -1254,7 +1689,7 @@ td,th{border:1px solid #dadce0;padding:4px 6px;vertical-align:top;text-align:lef
 .lout{fill:none;stroke:#1a73e8;stroke-width:2}.lin{fill:none;stroke:#9aa0a6;stroke-width:1.2;stroke-dasharray:3 2}.lost{fill:#f6c9c5}
 .mset{stroke:#1f3a5f;stroke-width:1.5;stroke-dasharray:4 2}.mtrap{stroke:#8e24aa;stroke-width:1.5}.mev{stroke:#b26a00;stroke-width:1}
 .ml{font-size:10px;fill:#3c4043}.legend{font-size:11px;color:#5f6368}.k{display:inline-block;width:14px;height:3px;margin:0 4px 3px 10px;vertical-align:middle;background:#1a73e8}
-.k.lin{background:#9aa0a6}.k.lost{background:#f6c9c5;height:8px}.k.mset{background:#1f3a5f}.k.mtrap{background:#8e24aa}
+.k.lin{background:#9aa0a6}.k.lost{background:#f6c9c5;height:8px}.byp{fill:#ffe0b2}.k.byp{background:#ffe0b2;height:8px}.k.mset{background:#1f3a5f}.k.mtrap{background:#8e24aa}
 .meta td:first-child{width:200px;font-weight:600;background:#f5f5f3}@media print{details{display:block}details>summary{display:none}}"""
     doc = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>ISR301 SNMP bench report %s</title><style>%s</style></head><body>
 <h1>ISR301 SNMP function test report</h1><p class="why">iSite PRO agent - every supported trap and control function, one at a time.
@@ -1262,33 +1697,38 @@ Generated %s by bench_app %s%s.</p>
 <h2>Unit and set-up</h2><table class="meta">
 <tr><td>Unit</td><td>%s &nbsp; serial %s</td></tr><tr><td>Agent / model reported</td><td>%s / %s (%s)</td></tr>
 <tr><td>Module address</td><td>%s, community '%s'</td></tr><tr><td>Test machine</td><td>%s (trap receiver UDP %s %s)</td></tr>
-<tr><td>Battery fitted</td><td>%s</td></tr><tr><td>Operator</td><td>%s</td></tr><tr><td>Session</td><td>%s, started %s</td></tr>
+<tr><td>Battery fitted</td><td>%s</td></tr><tr><td>Bypass fitted</td><td>%s</td></tr>
+<tr><td>Voltage units</td><td>%s</td></tr><tr><td>Operator</td><td>%s</td></tr><tr><td>Session</td><td>%s, started %s</td></tr>
 <tr><td>Notes</td><td>%s</td></tr></table>
-<h2>Summary</h2><p>%s</p>
+%s<h2>Summary</h2><p>%s</p>
 <table><tr><th>ID</th><th>Function</th><th>Result</th><th>Evidence</th><th>Tries</th></tr>%s</table>
 <h2>Traps received</h2><table><tr><th>ID</th><th>Trap</th><th>Seen</th><th>Count</th><th>During step</th><th>Form</th></tr>%s</table>
 <p class="small">Form "28062 form (enterprise 1.3.6.1.4.1.8072.4)" = sent under the Net-SNMP enterprise instead of
 RFC 1628 upsTraps (1.3.6.1.2.1.33.2): managers loaded with the UPS-MIB will not recognise it (deviation D-1).</p>
 %s
 <h2>OID coverage (every supported object)</h2><p class="small">%s</p>
-<table class="mini"><tr><th>OID</th><th>Object</th><th>Access</th><th>Read (S-2)</th><th>Write / function</th></tr>%s</table>
+<table class="mini"><tr><th>OID</th><th>Object</th><th>Access</th><th>Value</th><th>Read (S-2)</th><th>Write / function</th></tr>%s</table>
 <h2>Step details</h2>%s
 <h2>Method</h2><p class="small">The test machine polled the module once a second throughout (sysUpTime, output source and voltage,
 input voltage, battery status, alarms, the 8.2 / 8.3 / 8.4 read-backs, snmpOutTraps) and pinged it every 2 s. A missed poll is
 recorded, not retried; three in a row mark the module as lost. A sysUpTime that restarts marks a module reboot. Each control
 command was confirmed by the operator before it was sent once (never repeated automatically). The output state comes from
-upsOutputVoltage (&lt; %d V = off) and, where SNMP could not see it, from the operator's answer. Raw data: poll.csv, traps.csv,
-events.jsonl, session.json in the session folder.</p></body></html>"""
+every state object, not the voltage alone: upsOutputSource, PPC upsBaseOutputStatus and the upsAlarmTable (walked every 3 s)
+give ON (inverter) / BYPASS / OFF; upsOutputVoltage below %s V also means off. A high voltage alone does not mean the
+inverter is on: while on bypass the DSP reports the input voltage as the output voltage. On a unit with no bypass fitted the
+bypass signs count as OFF. Where SNMP could not see it, the operator's answer is used. Raw data: poll.csv, traps.csv,
+events.jsonl, session.json in the session folder (poll.csv keeps the raw readings and the scaled volts).</p></body></html>"""
     out = doc % (
         html.escape(d.name), css, now_iso(), VERSION, " - DEMO (simulated UPS, %s)" % s.get("demo") if s.get("demo") else "",
         html.escape(meta.get("model_label", "")), html.escape(meta.get("serial", "") or "-"),
         html.escape(str(conn.get("agent", "-"))), html.escape(str(conn.get("model", "-"))), html.escape(str(conn.get("sysName", ""))),
         html.escape(app.a.host), html.escape(app.a.community), html.escape(app.me), app.a.trap_port,
-        "" if app.listener else "(NOT RUNNING)", html.escape(meta.get("battery", "")), html.escape(meta.get("operator", "") or "-"),
+        "" if app.listener else "(NOT RUNNING)", html.escape(meta.get("battery", "")), html.escape(byp_txt), html.escape(vtxt),
+        html.escape(meta.get("operator", "") or "-"),
         html.escape(d.name), html.escape(s.get("created", "")), html.escape(meta.get("notes", "") or "-"),
-        summary, "".join(rows), "".join(trows),
+        obs, summary, "".join(rows), "".join(trows),
         ("<h2>Restore commands sent</h2><table><tr><th>Time</th><th>Command</th><th>Reply</th></tr>%s</table>" % restores)
-        if restores else "", cov_n, coverage, "".join(details), OFF_V)
+        if restores else "", cov_n, coverage, "".join(details), "%g" % unit["off_v"])
     (d / "report.html").write_text(out, encoding="utf-8")
     with open(d / "results.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -1331,6 +1771,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"plan": PLAN, "fw": cat.FW_VERSION}, default=str))
             if p == "/api/state":
                 return self._send(200, json.dumps(a.state(), default=str))
+            if p == "/api/oids":
+                return self._send(200, json.dumps(a.oids(), default=str))
             if p == "/report":
                 return self._send(200, build_report(a), "text/html; charset=utf-8")
             if p == "/download":
