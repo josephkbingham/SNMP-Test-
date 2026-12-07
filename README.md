@@ -51,8 +51,9 @@ Open the address it prints, `http://localhost:8080` on the Pi or `http://<Pi IP>
   * **Voltage units:** Auto takes a reading over 400 as 0.1 V (the bench unit serves 1200 for 120 V), logs
     it as a deviation from RFC 1628 and shows volts. You can also set 1 V or 0.1 V yourself.
 * **Polling:** the module is polled every second for the whole session, and pinged every 2 s. With no
-  battery, the module loses power with the UPS. A missed poll is recorded. Three misses in a row mark the
-  module as **lost**. When it answers again it is marked **back**, and a restarted sysUpTime marks a module
+  battery, the module loses power with the UPS. A missed poll is recorded. The 28062 agent pauses for 2-5 s after
+  every SET and about every 15 s (ping still answers): the page then shows "SNMP busy". Only 10 s without an
+  answer marks the module as **lost** (`--lost-after` to change it). When it answers again it is marked **back**, and a restarted sysUpTime marks a module
   **reboot**.
 * **Output state** (ON = inverter, BYPASS, OFF) comes from every state object, not only the voltage:
   upsOutputSource, the vendor upsBaseOutputStatus, and the alarm table (OnBypass, UpsOutputOff, ...) read every
@@ -69,7 +70,12 @@ Open the address it prints, `http://localhost:8080` on the Pi or `http://<Pi IP>
   highlighted. Each read is saved as `oids_*.csv`, and the report shows the last values.
 * **New session…** (top bar) closes this session (its report is built and kept) and starts an empty one. Tick
   the box to keep the unit settings.
-* **Build report** opens the report: summary table, traps received, an **OID coverage table** (all 119 objects,
+* **Build report** opens the report, written for someone who was not at the bench. It has results at a glance
+  (works / works with remarks / does not work / not proven), findings, and how to read it. Each step says what it
+  checks, what should happen and what happened, with a timeline chart: a coloured band shows the output as SNMP
+  reported it (inverter ON / on battery / bypass / off), plus the voltages when the agent serves them. A change
+  inside an agent pause is given as a window, e.g. "between +16 and +19 s". Building the report re-checks earlier
+  results with the current rules and keeps the first verdict next to any that changed. It also contains: summary table, traps received, an **OID coverage table** (all 119 objects,
   each with its read result and, for the 23 read-write ones, the write test or control step that covers it),
   and for every step its commands, replies, timings, graph, timeline and your answers. **Download data** gives everything as a zip.
 
@@ -104,3 +110,4 @@ Order of the steps:
 | `isr_snmp_function_test.py` | read-only / scripted test (`--help` for options) |
 | `isitepro_oid_catalog.py` | the supported OIDs, controls and traps of agent 1.10.28062 |
 | `isr_snmp_psd.py` | SNMP encoding helpers |
+| `rebuild_report.py` | builds the report again from a session folder, or from poll.csv + traps.csv + results.csv + the old report.html |

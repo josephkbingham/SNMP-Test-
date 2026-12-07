@@ -146,7 +146,7 @@ async function tick(){try{S=await api('/api/state');}catch(e){$('p-mod').textCon
   if(S.cur&&sel!==S.cur.id&&!window._userPicked)sel=S.cur.id; renderTop();renderPlan();renderStep();renderChart();renderEvents();}
 
 function renderTop(){const L=S.live||{},m=S.module;
-  const pm=$('p-mod');pm.innerHTML=`Module ${esc(S.host)} <b>${m==='up'?'SNMP OK':m==='lost'?'NO ANSWER':'…'}</b>${L.ms?' '+L.ms+' ms':''}`;pm.className='pill '+(m==='up'?'ok':m==='lost'?'bad':'');
+  const pm=$('p-mod');pm.innerHTML=`Module ${esc(S.host)} <b>${m==='up'?'SNMP OK':m==='lost'?'NO ANSWER':m==='slow'?'SNMP busy':'…'}</b>${L.ms?' '+L.ms+' ms':''}`;pm.className='pill '+(m==='up'?'ok':m==='lost'?'bad':m==='slow'?'warn':'');pm.title=m==='slow'?'The agent did not answer the last poll(s). Short pauses are normal for this module; it counts as lost after '+S.lost_after+' s.':'';
   const pp=$('p-ping');pp.innerHTML='Ping <b>'+(L.ping===true?'yes':L.ping===false?'no':'n/a')+'</b>';pp.className='pill '+(L.ping===false?'bad':'');
   const st=L.ok?L.state:null,po=$('p-out');
   po.innerHTML='Output <b>'+(st==='on'?'ON (inverter)':st==='bypass'?'BYPASS':st==='off'?'OFF':'?')+'</b>'+(L.ok&&L.outV_V!=null?' '+L.outV_V+' V'+(L.outV!==L.outV_V?' <span style="opacity:.7">raw '+L.outV+'</span>':''):'')+(L.ok?' · '+esc(L.srcName):'');
