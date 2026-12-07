@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ISR301 SNMP bench test</title>
+<style>
+:root{--navy:#1f3a5f;--ink:#202124;--ink2:#5f6368;--line:#dadce0;--bg:#f4f5f7;--card:#fff;
+--pass:#1e7d32;--fail:#b3261e;--part:#b26a00;--check:#6a3fb5;--na:#5f6368;--run:#1a73e8}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+header{background:var(--navy);color:#fff;padding:8px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0 8px 0 0;font-weight:650;letter-spacing:.2px}
+.pill{background:rgba(255,255,255,.12);border-radius:14px;padding:3px 10px;font-size:12.5px;white-space:nowrap}
+.pill b{font-weight:650}.pill.ok{background:#2e7d32}.pill.bad{background:#c62828}.pill.warn{background:#b26a00}
+.sp{flex:1}
+button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 12px;cursor:pointer;color:var(--ink)}
+button:hover{background:#f1f3f4}button.pri{background:var(--navy);color:#fff;border-color:var(--navy)}button.pri:hover{background:#2b4c78}
+button.danger{background:var(--fail);color:#fff;border-color:var(--fail)}button.danger:hover{background:#8f1d17}
+button.ghost{background:transparent;color:#fff;border-color:rgba(255,255,255,.4)}button.ghost:hover{background:rgba(255,255,255,.12)}
+button:disabled{opacity:.45;cursor:not-allowed}button.small{padding:3px 8px;font-size:12.5px}
+.banner{padding:7px 14px;font-size:13px}.banner.err{background:#fde7e5;color:#8f1d17}.banner.demo{background:#e8f0fe;color:#174ea6}
+main{display:grid;grid-template-columns:290px minmax(0,1fr) 380px;gap:12px;padding:12px;align-items:start}
+@media (max-width:1250px){main{grid-template-columns:260px minmax(0,1fr)}#right{grid-column:1/-1}}
+@media (max-width:800px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:var(--ink2);margin:0 0 8px;font-weight:650}
+.sec{font-size:11.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--ink2);margin:12px 0 4px;font-weight:650}
+.st{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:13px}
+.st:hover{background:#f1f3f4}.st.sel{background:#e8f0fe;outline:1px solid #aecbfa}
+.st .id{font-family:Consolas,monospace;font-size:12px;color:var(--ink2);width:34px;flex:none}.st .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{display:inline-block;color:#fff;border-radius:10px;padding:0 8px;font-size:11.5px;font-weight:650;white-space:nowrap;line-height:19px}
+.prog{height:6px;background:#e8eaed;border-radius:3px;overflow:hidden;margin:4px 0 2px}.prog i{display:block;height:100%;background:var(--pass)}
+.step-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.step-h h2{font-size:19px;margin:0;color:var(--ink);text-transform:none;letter-spacing:0}
+.why{color:var(--ink2);margin:6px 0 10px}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:3px 10px;font-size:13px;margin:8px 0;background:#f8f9fa;border-radius:8px;padding:8px 10px}
+.kv div:nth-child(odd){color:var(--ink2)}code{font-family:Consolas,monospace;font-size:12.5px;background:#f1f3f4;padding:0 4px;border-radius:3px}
+ol.how{margin:6px 0 10px;padding-left:22px}ol.how li{margin:3px 0}
+.note{border-radius:8px;padding:8px 10px;margin:8px 0;font-size:13px}.note.warn{background:#fef7e0;color:#7a4f00}.note.bad{background:#fde7e5;color:#8f1d17}
+.note.ok{background:#e6f4ea;color:#1e5d27}.note.info{background:#e8f0fe;color:#174ea6}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.big{font-size:22px;font-weight:650;margin:6px 0}.big small{font-size:14px;color:var(--ink2);font-weight:400}
+.live-ev{max-height:220px;overflow:auto;font-size:12.5px;border:1px solid var(--line);border-radius:6px;margin:6px 0}
+.live-ev div{padding:3px 8px;border-bottom:1px solid #f1f3f4}.live-ev .tt{color:var(--ink2);font-family:Consolas,monospace;margin-right:6px}
+.q{margin:10px 0}.q .qt{font-weight:600;margin-bottom:4px}.q label{margin-right:16px;cursor:pointer}
+textarea,input[type=text],select{font:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 8px;width:100%}
+.form{display:grid;grid-template-columns:150px 1fr;gap:8px 10px;align-items:center;margin:8px 0}
+.att{border-left:3px solid var(--line);padding:4px 0 4px 10px;margin:8px 0;font-size:13px}
+.ev{font-size:12.5px;max-height:300px;overflow:auto}.ev div{padding:3px 0;border-bottom:1px solid #f1f3f4}.ev .tt{color:var(--ink2);font-family:Consolas,monospace;margin-right:6px}
+.ev .k-trap{color:#8e24aa}.ev .k-module_lost,.ev .k-error,.ev .k-safety{color:var(--fail)}.ev .k-module_back,.ev .k-output_on{color:var(--pass)}.ev .k-output_off{color:var(--part)}.ev .k-snmp_set{color:var(--navy);font-weight:600}
+svg.chart{width:100%;height:150px;display:block}.chart .grid{stroke:#eceff1}.chart .ax{font-size:10px;fill:#80868b}
+.restore button{width:100%;margin:3px 0;text-align:left}
+dialog{border:none;border-radius:12px;padding:0;max-width:560px;width:92vw;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(32,33,36,.55)}.dlg-h{padding:14px 18px;background:var(--fail);color:#fff;font-weight:650;font-size:16px}
+.dlg-h.info{background:var(--navy)}.dlg-b{padding:14px 18px}.dlg-f{padding:10px 18px 16px;display:flex;justify-content:flex-end;gap:8px}
+.cmdlist{font-family:Consolas,monospace;font-size:13px;background:#f8f9fa;border-radius:6px;padding:8px 10px;margin:8px 0}
+.muted{color:var(--ink2)}.small{font-size:12.5px}
+</style></head><body>
+<header>
+  <h1>ISR301 SNMP bench test</h1>
+  <span class="pill" id="p-mod">Module …</span>
+  <span class="pill" id="p-ping">Ping …</span>
+  <span class="pill" id="p-out">Output …</span>
+  <span class="pill" id="p-in">Input …</span>
+  <span class="pill" id="p-up">Uptime …</span>
+  <span class="pill" id="p-tr">Traps 0</span>
+  <span class="sp"></span>
+  <button class="ghost small" onclick="window.open('/report','_blank')">Build report</button>
+  <button class="ghost small" onclick="location.href='/download'">Download data (.zip)</button>
+  <button class="danger small" onclick="restore('cancel')" title="SET upsShutdownAfterDelay = -1">Cancel shutdown</button>
+</header>
+<div id="banners"></div>
+<main>
+  <div>
+    <div class="card"><h2>Test plan</h2>
+      <div class="small muted" id="progtxt"></div><div class="prog"><i id="progbar" style="width:0"></i></div>
+      <div id="plan"></div>
+    </div>
+    <div class="card restore" style="margin-top:12px"><h2>Restore / safety</h2>
+      <button onclick="restore('cancel')">Cancel pending shutdown <span class="muted small">8.2 = -1</span></button>
+      <button onclick="restore('startup')">Output on (RFC) <span class="muted small">8.3 = 1</span></button>
+      <button onclick="restore('ppc_on')">Output on (PPC) <span class="muted small">ppc 6.2.6 = 2</span></button>
+      <button onclick="restore('autorestart')">Auto-restart on <span class="muted small">8.5 = 1</span></button>
+      <div class="small muted" style="margin-top:6px">Every restore command is confirmed and logged. If SNMP cannot turn the
+        output back on: switch the UPS AC input off and on again.</div>
+      <div id="demo" style="display:none;margin-top:10px"><h2>Demo controls</h2>
+        <button onclick="demo('ac-off')">AC off (UPS + module lose power)</button>
+        <button onclick="demo('ac-on')">AC on</button>
+        <button onclick="demo('reboot-module')">Reboot module (web page)</button>
+        <button onclick="demo('save-snmp')">Save SNMP settings (web page)</button></div>
+    </div>
+  </div>
+  <div class="card" id="step"></div>
+  <div id="right">
+    <div class="card"><h2>Live: output / input voltage, last 10 min</h2><div id="chart"></div>
+      <div class="small muted"><span style="color:#1a73e8">━</span> output V &nbsp; <span style="color:#9aa0a6">┅</span> input V &nbsp;
+        <span style="background:#f6c9c5">&nbsp;&nbsp;&nbsp;</span> no SNMP answer</div></div>
+    <div class="card" style="margin-top:12px"><h2>Events and traps</h2><div class="ev" id="events"></div></div>
+  </div>
+</main>
+
+<dialog id="dlg"><div class="dlg-h" id="dlg-h"></div><div class="dlg-b" id="dlg-b"></div>
+  <div class="dlg-f"><button onclick="dlgClose()">Back</button><button class="danger" id="dlg-ok">Send now</button></div></dialog>
+
+<script>
+const VC={PASS:'#1e7d32',PARTIAL:'#b26a00',FAIL:'#b3261e',CHECK:'#6a3fb5',INCONCLUSIVE:'#5f6368','N/A':'#5f6368',SKIPPED:'#5f6368',todo:'#9aa0a6',running:'#1a73e8'};
+const VT={todo:'NOT RUN',running:'RUNNING'};
+let PLAN=[],BY={},S=null,sel=null,lastKey='',formKey='';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const chip=v=>`<span class="chip" style="background:${VC[v]||'#5f6368'}">${esc(VT[v]||v)}</span>`;
+const hms=t=>new Date(t*1000).toTimeString().slice(0,8);
+async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});return r.json();}
+
+async function init(){const p=await api('/api/plan');PLAN=p.plan;PLAN.forEach(s=>BY[s.id]=s);sel=PLAN[0].id;await tick();setInterval(tick,1000);}
+async function tick(){try{S=await api('/api/state');}catch(e){$('p-mod').textContent='App not answering';$('p-mod').className='pill bad';return;}
+  if(S.cur&&sel!==S.cur.id&&!window._userPicked)sel=S.cur.id; renderTop();renderPlan();renderStep();renderChart();renderEvents();}
+
+function renderTop(){const L=S.live||{},m=S.module;
+  const pm=$('p-mod');pm.innerHTML=`Module ${esc(S.host)} <b>${m==='up'?'SNMP OK':m==='lost'?'NO ANSWER':'…'}</b>${L.ms?' '+L.ms+' ms':''}`;pm.className='pill '+(m==='up'?'ok':m==='lost'?'bad':'');
+  const pp=$('p-ping');pp.innerHTML='Ping <b>'+(L.ping===true?'yes':L.ping===false?'no':'n/a')+'</b>';pp.className='pill '+(L.ping===false?'bad':'');
+  const po=$('p-out');po.innerHTML='Output <b>'+(L.on===true?'ON':L.on===false?'OFF':'?')+'</b>'+(L.ok&&L.outV!=null?' '+L.outV+' V ('+esc(L.srcName)+')':'');po.className='pill '+(L.on===true?'ok':L.on===false?'warn':'');
+  $('p-in').innerHTML='Input <b>'+(L.ok&&L.inV!=null?L.inV+' V':'?')+'</b>';
+  $('p-up').innerHTML='Uptime <b>'+(L.ok&&L.up!=null?fmtUp(L.up):'?')+'</b>';
+  $('p-tr').innerHTML='Traps <b>'+S.traps.length+(S.traps.length?'</b> last '+esc(S.traps[S.traps.length-1].id):'</b>');
+  let b='';if(S.demo)b+='<div class="banner demo"><b>DEMO</b> - simulated ISR301 with no battery, '+(S.demo_kind==='28062'?'behaving like the faults seen on the 28062 bench unit':'working as RFC 1628 says')+'. Use the demo controls for AC / web-page actions. Data goes to bench_sessions_demo.</div>';
+  if(S.trap_err)b+='<div class="banner err">'+esc(S.trap_err)+'</div>';
+  b+=`<div class="banner" style="background:#fff;border-bottom:1px solid var(--line)">This machine <b>${esc(S.pi)}</b> &nbsp;·&nbsp; trap receiver UDP ${S.trap_port} &nbsp;·&nbsp; community '${esc(S.community)}' &nbsp;·&nbsp; session ${esc(S.session)}</div>`;
+  if($('banners').innerHTML!==b)$('banners').innerHTML=b; $('demo').style.display=S.demo?'block':'none';}
+function fmtUp(t){t=Math.floor(t/100);const d=Math.floor(t/86400),h=Math.floor(t%86400/3600),m=Math.floor(t%3600/60),s=t%60;return (d?d+'d ':'')+(h?h+'h ':'')+m+'m '+s+'s';}
+
+function renderPlan(){let h='',sec='',done=0;
+  S.plan.forEach(p=>{const s=BY[p.id];if(s.sec!==sec){sec=s.sec;h+=`<div class="sec">${esc(sec)}</div>`;}
+    if(p.status!=='todo'&&p.status!=='running')done++;
+    h+=`<div class="st ${p.id===sel?'sel':''}" onclick="pick('${p.id}')"><span class="id">${p.id}</span><span class="t" title="${esc(s.title)}">${esc(s.title)}</span>${chip(p.status)}</div>`;});
+  if($('plan').innerHTML!==h)$('plan').innerHTML=h;
+  $('progtxt').textContent=`${done} of ${S.plan.length} steps have a result`;$('progbar').style.width=(100*done/S.plan.length)+'%';}
+function pick(id){sel=id;window._userPicked=true;lastKey='';renderPlan();renderStep();}
+
+function stepInfo(){const p=S.plan.find(x=>x.id===sel);return {s:BY[sel],p,running:S.cur&&S.cur.id===sel?S.cur:null};}
+function renderStep(){const {s,p,running}=stepInfo();
+  const key=[sel,p.status,(p.attempts||[]).length,running?running.phase:'',S.cur?S.cur.id:''].join('|');
+  if(key!==lastKey){lastKey=key;$('step').innerHTML=stepHTML(s,p,running);}
+  if(running)updateRunning(s,running);
+  const pc=$('precond');if(pc&&s.pre){const L=S.live||{},want=s.pre==='on',h=L.on===want?`<div class="note ok">Needs the output ${want?'ON':'OFF'} at the start - it is ${want?'ON':'OFF'} now.</div>`:`<div class="note warn">Needs the output <b>${want?'ON':'OFF'}</b> at the start - it is <b>${L.on===true?'ON':L.on===false?'OFF':'unknown'}</b> now.${want?' Use Restore / safety to turn it on.':' Run C-2 first (it leaves the output off).'}</div>`;if(pc.innerHTML!==h)pc.innerHTML=h;}}
+
+function stepHTML(s,p,run){let h=`<div class="step-h"><h2>${s.id} &nbsp;${esc(s.title)}</h2>${chip(p.status)}</div><div class="why">${esc(s.why||'')}</div>`;
+  if(s.kind==='control'){h+=`<div class="kv"><div>Command${s.cmds.length>1?'s':''}</div><div>${s.cmds.map(c=>(c.at?'at +'+c.at+' s: ':'')+`<code>${esc(c.oid)} = ${esc(fmtv(c.value))}</code> <span class=muted>${esc(c.label)}</span>`).join('<br>')}</div>
+    <div>Expected frame</div><div><code>${esc(s.frame)}</code></div><div>Expected result</div><div>${esc(s.expect)}</div>
+    <div>UPS output</div><div>${s.safety&&s.safety!=='none'?'<b style="color:var(--fail)">'+esc(s.safety)+'</b>':'no change expected'}</div>
+    <div>Watch time</div><div>${s.watch} s (polling every second)</div><div>Earlier bench result</div><div class=muted>${esc(s.bench)}</div></div>`;}
+  if(s.how&&s.how.length)h+='<ol class="how">'+s.how.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ol>';
+  if(s.needs_battery)h+=`<div class="note ${S.meta.battery==='yes'?'info':'warn'}">Needs a battery. Battery fitted: <b>${esc(S.meta.battery)}</b>.${S.meta.battery==='yes'?'':' Mark this step N/A unless you want to see what happens anyway.'}</div>`;
+  if(s.pre)h+=`<div id="precond"></div>`;
+  if(run){h+=`<div id="runbox"></div>`;return h;}
+  if(S.cur){h+=`<div class="note info">Step ${S.cur.id} is running - finish it first. <button class="small" onclick="pick('${S.cur.id}')">Go to ${S.cur.id}</button></div>`;}
+  if(s.kind==='info')h+=infoForm();
+  h+='<div class="row">';
+  const busy=!!S.cur;
+  if(s.kind==='control')h+=`<button class="${s.safety&&s.safety!=='none'?'danger':'pri'}" ${busy?'disabled':''} onclick="confirmSend('${s.id}')">${p.attempts&&p.attempts.length?'Retry: send command…':'Send command…'}</button>`;
+  else if(s.kind==='info')h+=`<button class="pri" ${busy?'disabled':''} onclick="startInfo()">Check connection</button>`;
+  else h+=`<button class="pri" ${busy?'disabled':''} onclick="start('${s.id}')">${p.attempts&&p.attempts.length?'Retry':'Start'}</button>`;
+  h+=`<button ${busy?'disabled':''} onclick="markNA('${s.id}','na')">Mark N/A…</button><button ${busy?'disabled':''} onclick="markNA('${s.id}','skip')">Skip</button>`;
+  if(p.attempts&&p.attempts.length)h+=`<button onclick="override('${s.id}')">Set verdict…</button>`;
+  const nx=nextId(s.id);if(nx)h+=`<span class=sp style="flex:1"></span><button onclick="pick('${nx}')">Next: ${nx} →</button>`;
+  h+='</div>';
+  if(p.na)h+=`<div class="note info">${p.na.kind==='na'?'Not applicable':'Skipped'}: ${esc(p.na.reason)} <span class=muted>(${esc(p.na.time)})</span></div>`;
+  if(p.override)h+=`<div class="note info">Operator verdict <b>${esc(p.override.verdict)}</b>: ${esc(p.override.reason)}</div>`;
+  (p.attempts||[]).slice().reverse().forEach(a=>{h+=`<div class="att"><b>Attempt ${a.n}</b> ${chip(a.verdict||'running')} <span class=muted>${esc(a.start_time||'')}</span><div>${esc(a.why||'')}</div>`+
+    (a.cmds||[]).map(c=>`<div class="small muted">${esc(c.time.slice(11))} &nbsp;${esc(c.label)} → <b>${esc(c.reply)}</b> ${c.ms} ms, read-back ${esc(c.readback)}</div>`).join('')+
+    (a.notes?`<div class="small">Notes: ${esc(a.notes)}</div>`:'')+'</div>';});
+  if(s.kind==='control'&&s.effect!=='none'&&p.attempts&&p.attempts.length)h+='<div class="note info small">If the output is still off, use <b>Restore / safety</b> on the left (or switch AC off/on) before the next step.</div>';
+  return h;}
+function fmtv(v){return Array.isArray(v)?v[1]:v;}
+function nextId(id){const i=PLAN.findIndex(x=>x.id===id);return i>=0&&i<PLAN.length-1?PLAN[i+1].id:null;}
+function infoForm(){const m=S.meta;return `<div class="form">
+  <label>Operator</label><input type="text" id="m-operator" value="${esc(m.operator)}">
+  <label>Unit</label><input type="text" id="m-model_label" value="${esc(m.model_label)}">
+  <label>Unit serial</label><input type="text" id="m-serial" value="${esc(m.serial)}">
+  <label>Battery fitted</label><select id="m-battery"><option value="no" ${m.battery==='no'?'selected':''}>No (module loses power with AC)</option><option value="yes" ${m.battery==='yes'?'selected':''}>Yes</option></select>
+  <label>Module set up</label><label style="font-weight:400"><input type="checkbox" id="m-receiver_set" ${m.receiver_set?'checked':''}> community manager address and trap receiver on the module = ${esc(S.pi)}</label>
+  <label>Notes</label><textarea id="m-notes" rows="2">${esc(m.notes)}</textarea></div>`;}
+function readMeta(){const o={};['operator','model_label','serial','battery','notes'].forEach(k=>{const e=$('m-'+k);if(e)o[k]=e.value;});const c=$('m-receiver_set');if(c)o.receiver_set=c.checked;return o;}
+async function startInfo(){const r=await api('/api/start',{step:'S-1',meta:readMeta()});if(r.error)alert(r.error);lastKey='';tick();}
+async function start(id){const r=await api('/api/start',{step:id});if(r.error)alert(r.error);lastKey='';tick();}
+
+function updateRunning(s,run){const box=$('runbox');if(!box)return;const ev=run.evidence||{};let h='';
+  if(s.pre){const pc=$('precond');}
+  if(run.phase==='running'||run.phase==='sending'){h+=`<div class="big">${s.kind==='readonly'?'Running all read-only checks…':run.phase==='sending'?'Sending…':'Working…'}</div>`;}
+  else if(run.phase==='waiting'){h+=`<div class="note warn" style="font-size:15px"><b>Do it now:</b> ${esc((s.how||[])[1]||'')}${(s.how||[])[2]&&s.kind==='power'?'<br>'+esc(s.how[2]):''}</div>
+    <div class="row"><button class="pri" onclick="act('done')">I've done it</button><button onclick="act('stop')">Cancel this attempt</button></div>`;}
+  else if(run.phase==='watching'){const left=Math.max(0,run.watch_left||0);
+    h+=`<div class="big">${s.kind==='control'?'Watching the UPS':'Waiting for the trap'} <small>${left} s left${s.kind==='control'&&run.t0?' · +'+Math.round(S.now-run.t0)+' s since the SET':''}</small></div>`;
+    h+=`<div class="row"><button onclick="act('stop')">Stop watching now</button></div>`;}
+  else if(run.phase==='questions'){if(formKey!==run.id+run.n){formKey=run.id+run.n;box.innerHTML=evHTML(s,ev,run)+qForm(s);}else{const e=$('evbox');if(e)e.innerHTML=evInner(s,ev,run);}return;}
+  formKey='';h+=evHTML(s,ev,run);if(box.innerHTML!==h)box.innerHTML=h;}
+function evHTML(s,ev,run){return `<div id="evbox">${evInner(s,ev,run)}</div>`;}
+function evInner(s,ev,run){let h='';const items=[];
+  (run.cmds||[]).forEach(c=>items.push(`SET ${esc(c.label)} → <b>${esc(c.reply)}</b> (${c.ms} ms), read-back ${esc(c.readback)}`));
+  if(ev.pre_output)items.push('Output before: <b>'+esc(ev.pre_output)+'</b>');
+  if(ev.off_dt!=null)items.push('Output OFF seen at <b>+'+ev.off_dt+' s</b>');
+  if(ev.on_dt!=null)items.push('Output ON seen at <b>+'+ev.on_dt+' s</b>');
+  if(ev.back_dt!=null)items.push('Output back ON at <b>+'+ev.back_dt+' s</b>');
+  if(ev.module_lost)items.push('<span style="color:var(--fail)">Module stopped answering</span> ('+ev.lost_s+' s so far)');
+  if(ev.module_back)items.push('<span style="color:var(--pass)">Module answering again</span>');
+  if(ev.module_rebooted)items.push('Module rebooted (sysUpTime restarted)');
+  if(ev.traps&&ev.traps.length)items.push('Traps: <b>'+ev.traps.map(esc).join(', ')+'</b>');else if(s.kind!=='info'&&s.kind!=='readonly')items.push('Traps: none yet');
+  if(ev.outTraps_delta!=null)items.push('Module snmpOutTraps '+(ev.outTraps_delta>=0?'+':'')+ev.outTraps_delta);
+  if(items.length)h+='<div class="kv" style="grid-template-columns:1fr">'+items.map(x=>'<div>'+x+'</div>').join('')+'</div>';
+  const evs=(run.events||[]).filter(e=>e.kind!=='step_start');
+  if(evs.length)h+='<div class="live-ev">'+evs.slice().reverse().map(e=>`<div><span class=tt>${hms(e.t)}</span>${esc(e.text)}</div>`).join('')+'</div>';
+  return h;}
+function qForm(s){let h='<div class="note info"><b>Your observations</b> - these go in the report next to what SNMP saw.</div>';
+  (s.questions||[]).forEach(q=>{h+=`<div class="q"><div class="qt">${esc(q.text)}</div>`+q.opts.map(o=>`<label><input type="radio" name="q-${q.key}" value="${o}"> ${o}</label>`).join('')+'</div>';});
+  h+=`<div class="q"><div class="qt">Notes (optional)</div><textarea id="q-notes" rows="2" placeholder="What you saw: display, LEDs, beeper, load lamp, timing…"></textarea></div>
+  <div class="row"><button class="pri" onclick="saveAns('${s.id}')">Save result</button></div>`;return h;}
+async function saveAns(id){const s=BY[id],ans={};let miss=[];(s.questions||[]).forEach(q=>{const e=document.querySelector(`input[name="q-${q.key}"]:checked`);if(e)ans[q.key]=e.value;else miss.push(q.text);});
+  if(miss.length&&!confirm('Not answered:\n'+miss.join('\n')+'\n\nSave anyway?'))return;
+  const r=await api('/api/answer',{step:id,answers:ans,notes:$('q-notes').value});if(r.error)alert(r.error);formKey='';lastKey='';tick();}
+async function act(a){await api('/api/action',{action:a});tick();}
+
+let dlgFn=null;function dlgClose(){$('dlg').close();dlgFn=null;}
+$('dlg-ok').onclick=async()=>{const ok=$('dlg-chk');if(ok&&!ok.checked){ok.parentElement.style.color='var(--fail)';return;}const f=dlgFn;dlgClose();if(f)await f();};
+function confirmSend(id){const s=BY[id];const risky=s.safety&&s.safety!=='none';
+  const L=S.live||{};let pre='';if(s.pre){const want=s.pre==='on';pre=(L.on===want)?`<div class="note ok">Output is ${want?'ON':'OFF'} - as this test needs.</div>`:`<div class="note bad">This test needs the output <b>${want?'ON':'OFF'}</b>; it is now <b>${L.on===true?'ON':L.on===false?'OFF':'unknown'}</b>. The result will say so. Use Restore first if you can.</div>`;}
+  $('dlg-h').textContent=risky?'Send a command that switches the UPS output?':'Send this SNMP command?';$('dlg-h').className='dlg-h'+(risky?'':' info');
+  $('dlg-b').innerHTML=`<div>To <b>${esc(S.host)}</b>, community '${esc(S.community)}', sent once (never repeated automatically):</div>
+   <div class="cmdlist">${s.cmds.map(c=>(c.at?'+'+c.at+' s  ':'')+esc(c.oid)+' = '+esc(fmtv(c.value))+'<br><span class=muted>'+esc(c.label)+'</span>').join('<br>')}</div>
+   <div><b>Expected:</b> ${esc(s.expect)}</div>${pre}
+   ${risky?`<label style="display:block;margin-top:10px"><input type="checkbox" id="dlg-chk"> Only a dummy load is on the output and it is safe to switch it <b>${esc(s.safety)}</b> now.</label>`:''}`;
+  $('dlg-ok').textContent='Send now';$('dlg-ok').className=risky?'danger':'pri';dlgFn=async()=>{const r=await api('/api/start',{step:id});if(r.error)alert(r.error);lastKey='';tick();};$('dlg').showModal();}
+const RST={cancel:['upsShutdownAfterDelay = -1','Cancels a pending delayed shutdown.',false],startup:['upsStartupAfterDelay = 1','Turns the output ON after 1 s (RFC 1628). The 28062 bench unit rejected this (badValue).',true],
+  ppc_on:['PPC upsSmartControlUpsOn = 2','Turns the output ON after 1 s via the vendor MIB.',true],autorestart:['upsAutoRestart = 1','Sets automatic restart after AC return back on.',false]};
+function restore(w){const r=RST[w];$('dlg-h').textContent='Restore command';$('dlg-h').className='dlg-h'+(r[2]?'':' info');
+  $('dlg-b').innerHTML=`<div class="cmdlist">${esc(r[0])}</div><div>${esc(r[1])} Logged in the report under "Restore commands sent".</div>`+(r[2]?'<label style="display:block;margin-top:10px"><input type="checkbox" id="dlg-chk"> It is safe to turn the output ON now.</label>':'');
+  $('dlg-ok').textContent='Send now';$('dlg-ok').className=r[2]?'danger':'pri';dlgFn=async()=>{const x=await api('/api/action',{action:'restore',what:w});if(x.error)alert(x.error);tick();};$('dlg').showModal();}
+async function markNA(id,kind){const r=prompt(kind==='na'?'Why is this step not applicable? (e.g. no battery fitted)':'Reason for skipping (optional)',kind==='na'&&BY[id].needs_battery?'No battery fitted':'');if(r===null)return;await api('/api/action',{action:kind,step:id,reason:r});lastKey='';tick();}
+async function override(id){const v=prompt('Set the verdict for '+id+' (PASS, FAIL, PARTIAL, CHECK, INCONCLUSIVE) - leave empty to go back to the automatic verdict:','');if(v===null)return;
+  let reason='';if(v.trim()){reason=prompt('Why? (goes in the report)','');if(reason===null)return;}
+  await api('/api/action',{action:'override',step:id,verdict:v.trim().toUpperCase(),reason});lastKey='';tick();}
+async function demo(w){await api('/api/action',{action:'demo',what:w});tick();}
+
+function renderChart(){const H=S.hist;if(!H.length){$('chart').innerHTML='<div class=muted>waiting for data…</div>';return;}
+  const W=360,Hh=150,L=30,B=16,t1=S.now,t0=t1-600;let ymax=260;H.forEach(h=>{if(h[1]>ymax)ymax=h[1];if(h[3]>ymax)ymax=h[3];});
+  const x=t=>L+(t-t0)/(t1-t0)*(W-L-4),y=v=>6+(1-v/ymax)*(Hh-B-6);let s=`<svg class="chart" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none">`;
+  [0,120,240].forEach(v=>s+=`<line class=grid x1=${L} x2=${W-4} y1=${y(v)} y2=${y(v)} /><text class=ax x=2 y=${y(v)+3}>${v}</text>`);
+  H.forEach((h,i)=>{if(!h[2]&&h[0]>=t0){const nx=i<H.length-1?H[i+1][0]:t1;s+=`<rect x=${x(h[0])} y=6 width=${Math.max(1.5,x(nx)-x(h[0]))} height=${Hh-B-6} fill="#f6c9c5"/>`;}});
+  [[3,'#9aa0a6','3 2',1.2],[1,'#1a73e8','',2]].forEach(([k,c,d,w])=>{let seg=[];const out=()=>{if(seg.length>1)s+=`<polyline fill=none stroke="${c}" stroke-width=${w} stroke-dasharray="${d}" points="${seg.join(' ')}"/>`;seg=[];};
+    H.forEach(h=>{if(h[0]<t0)return;if(h[k]!=null)seg.push(x(h[0]).toFixed(1)+','+y(h[k]).toFixed(1));else out();});out();});
+  S.traps.forEach(t=>{if(t.t>=t0)s+=`<line x1=${x(t.t)} x2=${x(t.t)} y1=6 y2=${Hh-B} stroke="#8e24aa" stroke-width=1.2 /><text class=ax x=${x(t.t)+2} y=14 fill="#8e24aa">${esc(t.id)}</text>`;});
+  s+=`<text class=ax x=${L} y=${Hh-3}>-10 min</text><text class=ax x=${W-4} y=${Hh-3} text-anchor=end>now</text></svg>`;$('chart').innerHTML=s;}
+function renderEvents(){const h=S.events.slice().reverse().map(e=>`<div class="k-${e.kind}"><span class=tt>${hms(e.t)}</span>${e.step?'<b>'+esc(e.step)+'</b> ':''}${esc(e.text)}</div>`).join('');if($('events').innerHTML!==h)$('events').innerHTML=h;}
+init();
+</script></body></html>

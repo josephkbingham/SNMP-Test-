@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+monitor_settings.json
+bench_sessions/
+bench_sessions_demo/
+function_test_logs/
+*.tmp
