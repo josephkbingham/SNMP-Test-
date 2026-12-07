@@ -111,7 +111,9 @@ g = "Test"
 obj(RFC + ".7.1.0", "upsTestId", g, "RFC1628", "OBJECT IDENTIFIER", "RW", "TestId", "",
     "33.1.7.7.1 none / .2 abort / .3 general / .4 quick battery / .5 deep calibration", "PASS (read only)",
     "SET starts a test (see controls). Reads 33.1.7.7.1.", {})
-obj(RFC + ".7.2.0", "upsTestSpinLock", g, "RFC1628", "INTEGER", "RW", "(spin lock)", "", "", "PASS (read only)", "", {})
+obj(RFC + ".7.2.0", "upsTestSpinLock", g, "RFC1628", "INTEGER", "RW", "(spin lock)", "", "", "PASS (read only)",
+    "RFC 1628: a SET with the current value succeeds and increments it; a stale value is refused (test W-SL).",
+    {"rw": "spinlock"})
 obj(RFC + ".7.3.0", "upsTestResultsSummary", g, "RFC1628", "INTEGER", "RO", "TestResults", "",
     "1 donePass / 2 doneWarning / 3 doneError / 4 aborted / 5 inProgress / 6 noTestsInitiated", "PASS", "", {"range": [1, 6]})
 obj(RFC + ".7.4.0", "upsTestResultsDetail", g, "RFC1628", "OCTET STRING", "RO", "TestResults", "", "", "PASS")

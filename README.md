@@ -52,8 +52,9 @@ Open the address it prints, `http://localhost:8080` on the Pi or `http://<Pi IP>
   also mark a step N/A (e.g. battery tests with no battery fitted) or set its result yourself with a reason.
 * **Restore / safety** buttons are always there: cancel a pending shutdown, output on (RFC or vendor MIB),
   auto-restart on. If SNMP cannot turn the output on, switch AC off and on.
-* **Build report** opens the report: summary table, traps received, and for every step its commands,
-  replies, timings, graph, timeline and your answers. **Download data** gives everything as a zip.
+* **Build report** opens the report: summary table, traps received, an **OID coverage table** (all 119 objects,
+  each with its read result and, for the 23 read-write ones, the write test or control step that covers it),
+  and for every step its commands, replies, timings, graph, timeline and your answers. **Download data** gives everything as a zip.
 
 The session is saved after every event in `bench_sessions/<date_time>/`: `session.json`, `poll.csv`
 (1 row per second), `events.jsonl`, `traps.csv`, `report.html`, `results.csv`. If the app or the Pi stops,
@@ -63,7 +64,7 @@ Order of the steps:
 
 | Section | Steps |
 |---|---|
-| Set-up | S-1 connection and unit details, S-2 read-only conformance |
+| Set-up | S-1 connection and unit details, S-2 read-only conformance (all 119 OIDs), S-3 writable objects (set, read back, restore) |
 | Traps | T-3 nsNotifyRestart (save SNMP settings), T-1 coldStart (reboot the module from its web page) |
 | Controls, no output change | C-1 shutdown type, C-8 / C-7 auto-restart, C-9 / C-10 battery test, C-4 out-of-range value |
 | Controls that switch the output | C-2 shutdown after 30 s, C-5 start-up after 10 s, C-3 cancel a shutdown, C-6 reboot, C-11 / C-13 / C-12 vendor (PPC) off / on / reboot |

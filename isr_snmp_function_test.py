@@ -495,6 +495,10 @@ def group_w(ctx):
         kind = o["check"].get("rw")
         if not kind:
             continue
+        if kind == "spinlock":                 # own ID so the W-n numbers in the spec stay put
+            if want(ctx, "W-SL") or want(ctx, "W"):
+                spinlock_test(ctx, o)
+            continue
         n += 1
         tid = "W-%d" % n
         if not want(ctx, tid) and not want(ctx, "W"):
@@ -519,6 +523,31 @@ def group_w(ctx):
             res = "PASS" if r.err is None and back.val == orig.val else ("INFO" if r.err else "FAIL")
             ctx.add(tid, o["oid"], "SET same value " + o["name"], res,
                     "reply %s, read back %s (registered RW; ISR301 has no config path)" % (r.err or "noError", back.val), orig.val, r.ms)
+
+
+def spinlock_test(ctx, o):
+    """RFC 1628 upsTestSpinLock: SET with the value just read -> noError and the value goes up by one;
+    SET with a stale value -> refused (inconsistentValue, or badValue in v1)."""
+    c = ctx.c
+    v0 = c.get(o["oid"])
+    if v0.err or not isinstance(v0.val, int):
+        ctx.add("W-SL", o["oid"], "SET spin lock upsTestSpinLock", "FAIL", "cannot read: %s" % (v0.err or v0.val))
+        return
+    r1 = c.set(o["oid"], v0.val)
+    v1 = c.get(o["oid"])
+    r2 = c.set(o["oid"], v0.val)          # now stale (if the first SET advanced it)
+    inc = isinstance(v1.val, int) and v1.val == (v0.val + 1) % 2147483648
+    stale_refused = r2.err is not None
+    if r1.err:
+        res, det = "FAIL", "SET with the current value %s was refused: %s" % (v0.val, r1.err)
+    elif inc and stale_refused:
+        res, det = "PASS", "current value %s accepted, now %s; stale value refused (%s)" % (v0.val, v1.val, r2.err)
+    else:
+        res = "PARTIAL"
+        det = "current value %s accepted, read back %s (%s); stale value %s" % (
+            v0.val, v1.val, "incremented" if inc else "NOT incremented as RFC 1628 requires",
+            "refused (%s)" % r2.err if stale_refused else "ACCEPTED")
+    ctx.add("W-SL", o["oid"], "SET spin lock upsTestSpinLock", res, det, v0.val, r1.ms)
 
 
 # ---------------------------------------------------------------- C: controls
@@ -868,6 +897,11 @@ class Mock(threading.Thread):
                     es, ei = (2 if v1 else 17), n
                 elif self.db[o][0] != t:
                     es, ei = (3 if v1 else 7), n
+                elif o == R + ".7.2.0":                         # spin lock as RFC 1628 says
+                    if val != self.db[o][1]:
+                        es, ei = (3 if v1 else 12), n
+                    else:
+                        self.db[o] = (t, (val + 1) % 2147483648)
                 elif o == R + ".8.3.0":
                     es, ei = 3, n                                  # bench: badValue, nothing sent
                 elif o == R + ".8.4.0":

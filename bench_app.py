@@ -118,6 +118,13 @@ PLAN = [
     dict(id="S-2", sec="Set-up", kind="readonly", title="Read-only conformance (every supported OID)",
          why="GETs all 119 catalogued objects, walks the MIB trees and checks access rules. Changes nothing.",
          how=["Press Run. Takes about 30 s."]),
+    dict(id="S-3", sec="Set-up", kind="readonly", title="Writable objects: set, read back, restore",
+         only=["W"], writes=True,
+         why="Writes every read-write object that is not a control: test text into sysContact, sysName, sysLocation, "
+             "upsIdentName and upsIdentAttachedDevices (the original is put back), each upsConfig object with the value "
+             "it already has, and the upsTestSpinLock rule. The UPS output is not affected.",
+         how=["Press Start. Takes about 10 s.",
+              "If a text write fails half-way, check the values on the module web page (the report lists the originals)."]),
     dict(id="T-3", sec="Traps (one at a time)", kind="trap", title="Trap: nsNotifyRestart (SNMP settings saved)",
          expect_traps=["T-3"], post_wait=60,
          why="The agent re-reads its configuration when SNMP settings are saved and sends nsNotifyRestart.",
@@ -588,7 +595,8 @@ class App:
         att["phase"] = "running"
         out = self.dir / ("readonly_%d" % att["n"])
         a = SimpleNamespace(host=self.a.host, port=self.a.port, community=self.a.community, v2c=False, bind=self.a.bind,
-                            timeout=2.5, expect_fw=cat.FW_VERSION, only=[], writes=False, control=False, traps=False,
+                            timeout=2.5, expect_fw=cat.FW_VERSION, only=list(step.get("only", [])),
+                            writes=bool(step.get("writes")), control=False, traps=False,
                             ro_community=self.a.ro_community, out=str(out), time_scale=1.0, yes=True, psd_watch=60,
                             poll=1.0, ask_frame=False, allow_battery=False, trap_bind=None, trap_port=0)
         buf = io.StringIO()
@@ -603,10 +611,12 @@ class App:
         cnt = collections.Counter(r["result"] for r in rows)
         att["evidence"] = {"counts": dict(cnt), "folder": out.name}
         fails = [r["id"] for r in rows if r["result"] == "FAIL"]
-        v = "FAIL" if fails or not rows or rows[0]["result"] == "FAIL" else "PASS"
-        why = "%d checks: %s.%s" % (len(rows), ", ".join("%s %d" % kv for kv in sorted(cnt.items())),
-                                    (" Failed: " + ", ".join(fails[:20])) if fails else
-                                    " KNOWN = served, but a defect already logged (spec section 7).")
+        parts = [r["id"] for r in rows if r["result"] == "PARTIAL"]
+        v = "FAIL" if fails or not rows or rows[0]["result"] == "FAIL" else ("PARTIAL" if parts else "PASS")
+        why = "%d checks: %s.%s%s" % (len(rows), ", ".join("%s %d" % kv for kv in sorted(cnt.items())),
+                                      (" Failed: " + ", ".join(fails[:20])) if fails else "",
+                                      (" Partial: " + ", ".join(parts)) if parts else
+                                      (" KNOWN = served, but a defect already logged (spec section 7)." if cnt.get("KNOWN") else ""))
         self._finish(att, v, why)
 
     def _send(self, att, c, label=None):
@@ -1090,6 +1100,55 @@ def svg_chart(poll, t0, t1, marks):
     return "".join(out)
 
 
+def _rows_of(s, sid):
+    atts = s["steps"].get(sid, {}).get("attempts", [])
+    for att in reversed(atts):
+        if att.get("rows"):
+            return {r["id"]: r for r in att["rows"]}
+    return {}
+
+
+def coverage_table(s):
+    """One row per catalogued object: its read result (S-2 G-n) and its write / function result (S-3 W-n or C-n)."""
+    reads, writes = _rows_of(s, "S-2"), _rows_of(s, "S-3")
+    ctl_steps = collections.defaultdict(list)
+    for st in PLAN:
+        if st["kind"] == "control":
+            for c in st["cmds"]:
+                if st["id"] not in ctl_steps[c["oid"]]:
+                    ctl_steps[c["oid"]].append(st["id"])
+    out, n_w, read_done, rw_total, rw_done = [], 0, 0, 0, 0
+    for i, o in enumerate(cat.O, 1):
+        g = reads.get("G-%d" % i)
+        rd = g["result"] if g else "todo"
+        read_done += 1 if g else 0
+        wr = ""
+        kind = o["check"].get("rw")
+        if o["access"].startswith("RW"):
+            rw_total += 1
+            parts = []
+            if kind == "spinlock":
+                w = writes.get("W-SL")
+                parts.append("W-SL " + (chip(w["result"]) if w else chip("todo")))
+                rw_done += 1 if w else 0
+            elif kind:
+                n_w += 1
+                w = writes.get("W-%d" % n_w)
+                parts.append("W-%d %s" % (n_w, chip(w["result"]) if w else chip("todo")))
+                rw_done += 1 if w else 0
+            ids = ctl_steps.get(o["oid"], [])
+            for sid in ids:
+                parts.append("%s %s" % (sid, chip(step_status(s["steps"].get(sid, {})))))
+            if ids and any(step_status(s["steps"].get(x, {})) != "todo" for x in ids):
+                rw_done += 1
+            wr = " &nbsp; ".join(parts) or '<span class="small">no write test</span>'
+        out.append("<tr><td class=id>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+            html.escape(o["oid"]), html.escape(o["name"]), html.escape(o["access"]), chip(rd), wr))
+    note = ("Read: %d of %d objects tested in S-2. Write: %d of %d read-write objects tested (S-3 for text, config and the "
+            "spin lock; the control steps for 8.x, 7.1 and the PPC controls)." % (read_done, len(cat.O), rw_done, rw_total))
+    return "".join(out), note
+
+
 def build_report(app):
     s, d = app.s, app.dir
     poll = load_poll(d)
@@ -1180,6 +1239,7 @@ def build_report(app):
         trows.append("<tr><td class=id>%s</td><td>%s</td><td>%s</td><td class=n>%d</td><td>%s</td><td>%s</td></tr>" % (
             t["id"], html.escape(t["name"]), chip("PASS") if got else chip("todo").replace("NOT RUN", "NOT SEEN"),
             len(got), ", ".join(steps_), html.escape(", ".join(form))))
+    coverage, cov_n = coverage_table(s)
     restores = "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (r["time"], html.escape(r["label"]), r["reply"])
                        for r in s.get("restores", []))
     summary = " &nbsp; ".join("%s %d" % (chip(k), n) for k, n in sorted(counts.items()))
@@ -1210,6 +1270,8 @@ Generated %s by bench_app %s%s.</p>
 <p class="small">Form "28062 form (enterprise 1.3.6.1.4.1.8072.4)" = sent under the Net-SNMP enterprise instead of
 RFC 1628 upsTraps (1.3.6.1.2.1.33.2): managers loaded with the UPS-MIB will not recognise it (deviation D-1).</p>
 %s
+<h2>OID coverage (every supported object)</h2><p class="small">%s</p>
+<table class="mini"><tr><th>OID</th><th>Object</th><th>Access</th><th>Read (S-2)</th><th>Write / function</th></tr>%s</table>
 <h2>Step details</h2>%s
 <h2>Method</h2><p class="small">The test machine polled the module once a second throughout (sysUpTime, output source and voltage,
 input voltage, battery status, alarms, the 8.2 / 8.3 / 8.4 read-backs, snmpOutTraps) and pinged it every 2 s. A missed poll is
@@ -1226,7 +1288,7 @@ events.jsonl, session.json in the session folder.</p></body></html>"""
         html.escape(d.name), html.escape(s.get("created", "")), html.escape(meta.get("notes", "") or "-"),
         summary, "".join(rows), "".join(trows),
         ("<h2>Restore commands sent</h2><table><tr><th>Time</th><th>Command</th><th>Reply</th></tr>%s</table>" % restores)
-        if restores else "", "".join(details), OFF_V)
+        if restores else "", cov_n, coverage, "".join(details), OFF_V)
     (d / "report.html").write_text(out, encoding="utf-8")
     with open(d / "results.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)

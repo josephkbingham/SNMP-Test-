@@ -182,7 +182,7 @@ async function start(id){const r=await api('/api/start',{step:id});if(r.error)al
 
 function updateRunning(s,run){const box=$('runbox');if(!box)return;const ev=run.evidence||{};let h='';
   if(s.pre){const pc=$('precond');}
-  if(run.phase==='running'||run.phase==='sending'){h+=`<div class="big">${s.kind==='readonly'?'Running all read-only checks…':run.phase==='sending'?'Sending…':'Working…'}</div>`;}
+  if(run.phase==='running'||run.phase==='sending'){h+=`<div class="big">${s.kind==='readonly'?(s.writes?'Running the write tests…':'Running all read-only checks…'):run.phase==='sending'?'Sending…':'Working…'}</div>`;}
   else if(run.phase==='waiting'){h+=`<div class="note warn" style="font-size:15px"><b>Do it now:</b> ${esc((s.how||[])[1]||'')}${(s.how||[])[2]&&s.kind==='power'?'<br>'+esc(s.how[2]):''}</div>
     <div class="row"><button class="pri" onclick="act('done')">I've done it</button><button onclick="act('stop')">Cancel this attempt</button></div>`;}
   else if(run.phase==='watching'){const left=Math.max(0,run.watch_left||0);
